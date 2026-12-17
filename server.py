@@ -140,14 +140,17 @@ async def tts_pump(sentences: asyncio.Queue, emit, timings: dict[str, float], t0
 async def llm_turn(req: CommandRequest, r: router.Route, say, emit, timings, t0) -> str:
     if not config.OPENROUTER_API_KEY:
         raise HTTPException(400, "OPENROUTER_API_KEY ausente no .env")
-    messages = router.build_messages(req.text, req.history, r.context)
+    long = router.wants_long(req.text)
+    timings["long"] = long
+    messages = router.build_messages(req.text, req.history, r.context, long)
+    max_tokens = config.LLM_MAX_TOKENS_LONG if long else config.LLM_MAX_TOKENS
     tools = list(r.tools)
     full = ""
     for _ in range(MAX_TOOL_ROUNDS):
         splitter = SentenceSplitter()
         text_acc = ""
         final = None
-        async for d in llm.stream_chat(messages, [t.schema() for t in tools]):
+        async for d in llm.stream_chat(messages, [t.schema() for t in tools], max_tokens):
             if d.text:
                 text_acc += d.text
                 for s in splitter.feed(d.text):

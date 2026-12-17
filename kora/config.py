@@ -18,7 +18,8 @@ OPENROUTER_MODEL = _env("OPENROUTER_MODEL", "google/gemma-4-26b-a4b-it")
 OPENROUTER_FALLBACKS = [m.strip() for m in _env("OPENROUTER_FALLBACKS", "deepseek/deepseek-v4.1-flash").split(",") if m.strip()]
 # "off" disables hidden reasoning tokens (the main latency cost of deepseek-v4.1-flash).
 OPENROUTER_REASONING = _env("OPENROUTER_REASONING", "off").lower()
-LLM_MAX_TOKENS = int(_env("KORA_MAX_TOKENS", "180"))
+LLM_MAX_TOKENS = int(_env("KORA_MAX_TOKENS", "180"))  # resposta curta (padrão)
+LLM_MAX_TOKENS_LONG = int(_env("KORA_MAX_TOKENS_LONG", "900"))  # quando pede explicação ou receita
 LLM_HISTORY_MESSAGES = int(_env("KORA_HISTORY", "6"))
 
 # Voz grátis de reserva (edge-tts), usada quando não há chave de ElevenLabs/Cartesia.
