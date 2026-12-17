@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kora</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 24px auto; padding: 0 16px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }
+    button { padding: 10px 14px; cursor: pointer; }
+    input { flex: 1; min-width: 220px; padding: 10px; }
+    label { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+    #live { font-size: 13px; color: #444; min-height: 20px; margin-bottom: 8px; }
+    #log { background: #111; color: #eee; padding: 12px; border-radius: 6px; min-height: 220px; white-space: pre-wrap; font-family: monospace; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <h2>Kora</h2>
+  <div class="row">
+    <button id="btnMute" type="button">Mutar mic</button>
+    <button id="btnStop" type="button">Parar voz</button>
+    <label>Volume <input id="volume" type="range" min="0" max="1" step="0.05" value="1" style="min-width:90px;flex:0;" /></label>
+    <span id="status">Iniciando...</span>
+  </div>
+  <div id="live"></div>
+  <form id="form" class="row">
+    <input id="input" type="text" placeholder='Ex.: "Kora, que horas são?"' />
+    <button type="submit">Enviar</button>
+  </form>
+  <div id="log"></div>
+  <audio id="player" hidden></audio>
+  <script>
+    const logEl = document.getElementById("log");
+    const liveEl = document.getElementById("live");
+    const statusEl = document.getElementById("status");
+    const btnMute = document.getElementById("btnMute");
+    const btnStop = document.getElementById("btnStop");
+    const volumeEl = document.getElementById("volume");
+    const form = document.getElementById("form");
+    const input = document.getElementById("input");
+    const player = document.getElementById("player");
+
+    const history = [];
+    let muted = false;
+    let rec = null;
+    let recActive = false;
+    let currentController = null;
+    let lastSent = "";
+    let lastEventAt = Date.now();
+    let restartTimer = null;
+    let keepaliveTimer = null;
+
+    const log = (m) => {
+      logEl.textContent += `[${new Date().toLocaleTimeString("pt-BR")}] ${m}\n`;
+      logEl.scrollTop = logEl.scrollHeight;
+    };
+
+    player.volume = parseFloat(volumeEl.value);
+    volumeEl.oninput = () => {
+      player.volume = parseFloat(volumeEl.value);
+    };
+
+    function stopSpeech() {
+      player.pause();
+      player.currentTime = 0;
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    }
+
+    function interruptForNewCommand() {
+      stopSpeech();
+      if (currentController) {
+        currentController.abort();
+        currentController = null;
+      }
+    }
+
+    function speakFallback(t) {
+      if (!("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(t);
+      u.lang = "pt-BR";
+      u.volume = player.volume;
+      window.speechSynthesis.speak(u);
+    }
+
+    btnStop.onclick = stopSpeech;
+
+    function extractWakeCommand(transcript) {
+      const m = transcript.match(/\b(?:kora|cora|cola|gora|quora|cara|karol|nora)\b[\s,:;-]*(.*)/i);
+      if (!m) return null;
+      const after = (m[1] || "").trim();
+      return after.length >= 2 ? after : null;
+    }
+
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    function destroyRec() {
+      recActive = false;
+      if (rec) {
+        try { rec.onstart = null; rec.onresult = null; rec.onerror = null; rec.onend = null; rec.abort(); } catch (_) {}
+        rec = null;
+      }
+    }
+
+    function mountAndStartRec() {
+      if (!SR || muted) return;
+      destroyRec();
+      const instance = new SR();
+      instance.lang = "pt-BR";
+      instance.continuous = true;
+      instance.interimResults = true;
+
+      instance.onstart = () => {
+        if (rec !== instance) return;
+        recActive = true;
+        lastEventAt = Date.now();
+        statusEl.textContent = 'Ouvindo "Kora"...';
+      };
+
+      instance.onresult = (ev) => {
+        if (rec !== instance || muted) return;
+        lastEventAt = Date.now();
+        let interim = "";
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const res = ev.results[i];
+          const txt = (res[0].transcript || "").trim();
+          if (res.isFinal) {
+            liveEl.textContent = "Ouvido: " + txt;
+            const cmd = extractWakeCommand(txt);
+            const fp = (cmd || "").toLowerCase();
+            if (cmd && fp !== lastSent) {
+              lastSent = fp;
+              setTimeout(() => { if (lastSent === fp) lastSent = ""; }, 1500);
+              liveEl.textContent = "";
+              send(cmd, true);
+            }
+          } else {
+            interim += txt + " ";
+          }
+        }
+        if (interim.trim()) {
+          liveEl.textContent = "Falando: " + interim.trim();
+        }
+      };
+
+      instance.onerror = (e) => {
+        if (rec !== instance) return;
+        lastEventAt = Date.now();
+        if (e.error === "no-speech" || e.error === "aborted") return;
+        log("Mic erro: " + e.error);
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+          muted = true;
+          btnMute.textContent = "Desmutar mic";
+          statusEl.textContent = "Mic bloqueado";
+          destroyRec();
+        }
+      };
+
+      instance.onend = () => {
+        if (rec !== instance) return;
+        recActive = false;
+        if (!muted) {
+          if (restartTimer) clearTimeout(restartTimer);
+          restartTimer = setTimeout(() => {
+            if (!muted && !currentController) mountAndStartRec();
+          }, 200);
+        }
+      };
+
+      rec = instance;
+      try {
+        instance.start();
+      } catch (_) {
+        if (restartTimer) clearTimeout(restartTimer);
+        restartTimer = setTimeout(() => {
+          if (!muted) mountAndStartRec();
+        }, 400);
+      }
+    }
+
+    async function send(text, fromWakeWord = false) {
+      const clean = text.trim();
+      if (!clean) return;
+
+      if (fromWakeWord) {
+        interruptForNewCommand();
+      } else if (currentController) {
+        return;
+      }
+
+      const controller = new AbortController();
+      currentController = controller;
+      statusEl.textContent = "Pensando...";
+      log("Você: " + clean);
+
+      try {
+        const res = await fetch("/api/kora", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({ text: clean, history })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          log("Erro: " + (data.detail || res.status));
+        } else {
+          history.push({ role: "user", content: clean }, { role: "assistant", content: data.reply });
+          log("Kora: " + data.reply);
+          if (data.audio_base64) {
+            player.src = "data:audio/mp3;base64," + data.audio_base64;
+            player.play().catch(() => speakFallback(data.reply));
+          } else {
+            speakFallback(data.reply);
+          }
+        }
+      } catch (e) {
+        if (e.name !== "AbortError") {
+          log("Erro de rede: " + e.message);
+        }
+      } finally {
+        if (currentController === controller) {
+          currentController = null;
+        }
+        statusEl.textContent = muted ? "Mutado" : 'Ouvindo "Kora"...';
+        if (!muted) {
+          setTimeout(() => {
+            if (!muted && !currentController) mountAndStartRec();
+          }, 300);
+        }
+      }
+    }
+
+    form.onsubmit = (e) => { e.preventDefault(); send(input.value, true); input.value = ""; };
+
+    btnMute.onclick = () => {
+      muted = !muted;
+      btnMute.textContent = muted ? "Desmutar mic" : "Mutar mic";
+      if (muted) {
+        if (restartTimer) clearTimeout(restartTimer);
+        destroyRec();
+        statusEl.textContent = "Mutado";
+        liveEl.textContent = "";
+      } else {
+        statusEl.textContent = 'Ouvindo "Kora"...';
+        mountAndStartRec();
+      }
+    };
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && !muted && !currentController) {
+        mountAndStartRec();
+      }
+    });
+
+    if (SR) {
+      mountAndStartRec();
+      keepaliveTimer = setInterval(() => {
+        if (muted || currentController) return;
+        if (!recActive || (Date.now() - lastEventAt > 12000)) {
+          mountAndStartRec();
+        }
+      }, 4000);
+    } else {
+      btnMute.disabled = true;
+      statusEl.textContent = "Sem suporte a voz";
+      log("Use Chrome ou Edge para reconhecimento de voz.");
+    }
+  </script>
+</body>
+</html>
