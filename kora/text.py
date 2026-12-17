@@ -25,6 +25,19 @@ def norm(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+WAKE_WORDS = {"kora", "cora", "korah", "korra", "quora"}
+
+
+def strip_wake(text: str) -> str:
+    """Removes the wake word typed or spoken at the start or end ("Kora, acende a luz")."""
+    words = text.strip().split()
+    while words and norm(words[0]) in WAKE_WORDS:
+        words.pop(0)
+    while words and norm(words[-1]) in WAKE_WORDS:
+        words.pop()
+    return " ".join(words).strip(" ,.:;-")
+
+
 def tokens(text: str) -> list[str]:
     return [w for w in norm(text).split() if w not in STOPWORDS]
 

@@ -49,12 +49,14 @@ def local_intent(pattern: str):
     return deco
 
 
-@local_intent(r"^(que|q) ?horas? (sao|e)?$|^(me )?(diz|fala) (as|a) horas?$|^horas?$|^que horas sao agora$")
+@local_intent(r"^(que|q) ?horas?( (sao|e))?( agora)?$|^(me )?(diz|fala) (as|a) horas?$|^horas?$")
 async def _hora(_t, _h):
     dt = now()
+    if dt.hour == 0 and dt.minute == 0:
+        return "É meia-noite."
     if dt.minute == 0:
-        return f"São {dt.hour} horas."
-    return f"Agora são {hora_falada(dt)}."
+        return "É uma hora." if dt.hour == 1 else f"São {dt.hour} horas."
+    return f"Agora é {hora_falada(dt)}." if dt.hour in (0, 1) else f"Agora são {hora_falada(dt)}."
 
 
 @local_intent(r"^(que|qual) (dia|data) (e|eh) hoje$|^(qual )?(a )?data de hoje$|^hoje e (que|qual) dia$|^que dia (e )?hoje$")
