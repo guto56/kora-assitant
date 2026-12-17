@@ -1,0 +1,566 @@
+/* "Firmware" da caixinha, rodando no navegador.
+ *
+ * O que fica na caixinha (barato, roda num ESP32-S3 de verdade):
+ *   microfone + eco/ruído  ->  VAD (quando começa e termina a fala)  ->  wake word "Kora"
+ *   ->  grava o comando (com 4 s de memória, para não cortar o começo)  ->  manda o áudio
+ *   ->  toca a resposta assim que chega  ->  LED, bipes, botões.
+ * O que fica na nuvem (o servidor FastAPI): transcrição, OpenRouter, voz (ElevenLabs/Cartesia).
+ *
+ * Wake word: por enquanto quem detecta "Kora" é o reconhecimento de voz do Chrome
+ * (static/wake.js). No aparelho seria um modelo pequeno de wake word no chip.
+ */
+(function () {
+  "use strict";
+
+  const { Mic, Speaker, encodeWav, bytesToB64, b64ToBytes, earcon } = window.KoraAudio;
+  const { SileroVAD, EnergyVAD, Segmenter, FRAME_MS } = window.KoraVAD;
+  const $ = (id) => document.getElementById(id);
+
+  const ARM_MS = 6000;          // "Kora" sozinho: espera o comando por 6 s
+  const FOLLOW_UP_MS = 6000;    // depois de uma pergunta da Kora, responde sem dizer "Kora"
+  const MAX_CAPTURE_MS = 28000; // a nuvem aceita até 30 s
+  const ONLY_WAKE_MS = 1300;    // fala curta sem nada depois de "Kora" = só chamou
+  const ORT_DIST = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+
+  /* ---------------------------------------------------------------- config salva */
+  const SETTINGS_KEY = "kora.caixinha";
+  const settings = Object.assign(
+    { volume: 0.8, stt: "auto", sensitivity: "media", endSilence: "700", wakeSound: "on", followUp: "question" },
+    JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")
+  );
+  const save = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+
+  /* ---------------------------------------------------------------- estado */
+  const S = {
+    on: false, muted: false, error: "",
+    ctx: null, mic: null, speaker: null, vad: null, seg: null,
+    health: null,
+    capture: null,           // {from, hint, wakeKey, noWake, t}
+    armedUntil: 0, followUpUntil: 0,
+    lastSeg: null,           // último trecho de fala {start, end, at}
+    turn: null,              // pedido em andamento
+    lastReply: "",
+    queue: [], busy: false,  // quadros esperando o VAD
+  };
+
+  /* ---------------------------------------------------------------- tela */
+  function log(msg) {
+    const el = $("log");
+    el.textContent = (el.textContent + `[${new Date().toLocaleTimeString("pt-BR")}] ${msg}\n`).slice(-15000);
+    el.scrollTop = el.scrollHeight;
+  }
+  const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\w\s%]/g, " ").replace(/\s+/g, " ").trim();
+
+  const LABELS = {
+    off: "Desligada", boot: "Ligando…", idle: "Diga “Kora”", armed: "Pode falar…", followup: "Pode responder…",
+    capturing: "Ouvindo…", thinking: "Pensando…", speaking: "Falando…", muted: "Microfone desligado", error: "Erro",
+  };
+  function state() {
+    if (!S.on) return S.error ? "error" : "off";
+    if (S.muted) return "muted";
+    if (S.capture) return "capturing";
+    if (S.speaker && S.speaker.speaking) return "speaking";
+    if (S.turn) return "thinking";
+    if (Date.now() < S.armedUntil) return "armed";
+    if (Date.now() < S.followUpUntil) return "followup";
+    return "idle";
+  }
+  function render() {
+    const st = state();
+    document.body.dataset.state = st;
+    $("status").textContent = st === "error" ? S.error : LABELS[st];
+  }
+
+  /* ---------------------------------------------------------------- histórico (30 min, como a página clássica) */
+  const History = {
+    KEY: "kora.history",
+    get() {
+      try {
+        const h = JSON.parse(sessionStorage.getItem(this.KEY) || "null");
+        return h && Date.now() - h.ts < 30 * 60 * 1000 ? h.items : [];
+      } catch { return []; }
+    },
+    add(user, assistant) {
+      const items = [...this.get(), { role: "user", content: user }, { role: "assistant", content: assistant }].slice(-12);
+      sessionStorage.setItem(this.KEY, JSON.stringify({ ts: Date.now(), items }));
+    },
+  };
+
+  function beep(freq, ms) {
+    if (settings.wakeSound === "on") earcon(S.ctx, freq, ms, settings.volume);
+  }
+
+  /* ---------------------------------------------------------------- ligar */
+  async function powerOn() {
+    if (S.on) return;
+    S.error = "";
+    document.body.dataset.state = "boot";
+    $("status").textContent = LABELS.boot;
+    try {
+      S.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      await S.ctx.resume();
+      S.speaker = new Speaker(S.ctx, $("player"));
+      S.speaker.setVolume(settings.volume);
+      S.speaker.onSpeaking = onSpeaking;
+      S.mic = new Mic(S.ctx);
+      await S.mic.start();
+    } catch (e) {
+      S.error = e.name === "NotAllowedError" ? "Sem permissão de microfone" : "Microfone: " + e.message;
+      log(S.error);
+      render();
+      return;
+    }
+    S.seg = new Segmenter({ endSilenceMs: +settings.endSilence });
+    S.vad = await loadVad();
+    S.mic.onFrame = (data, i) => { S.queue.push([data, i]); pumpVad(); };
+    S.on = true;
+    $("power").textContent = "Desligar";
+    panel();
+    Ear.start();
+    beep(660, 90); setTimeout(() => beep(990, 110), 110);
+    log(`Caixinha ligada. VAD: ${S.vad.name}. Eco do navegador: ${S.mic.echoCancellation === false ? "desligado" : "ligado"}.`);
+    render();
+  }
+
+  function powerOff() {
+    interrupt();
+    Ear.stop();
+    if (S.mic && S.mic.stream) S.mic.stream.getTracks().forEach((t) => t.stop());
+    if (S.ctx) S.ctx.close().catch(() => {});
+    Object.assign(S, { on: false, ctx: null, mic: null, speaker: null, capture: null, armedUntil: 0, followUpUntil: 0, queue: [] });
+    $("power").textContent = "Ligar a Kora";
+    render();
+  }
+
+  async function loadVad() {
+    try {
+      if (!window.ort) throw new Error("onnxruntime-web não carregou");
+      ort.env.wasm.wasmPaths = ORT_DIST;
+      ort.env.wasm.numThreads = 1;
+      return await SileroVAD.create(ort, "/static/device/models/silero_vad.onnx", { executionProviders: ["wasm"] });
+    } catch (e) {
+      log("Silero VAD indisponível (" + e.message + "): usando VAD de energia.");
+      return new EnergyVAD();
+    }
+  }
+
+  /* ---------------------------------------------------------------- VAD, quadro a quadro */
+  async function pumpVad() {
+    if (S.busy) return;
+    S.busy = true;
+    try {
+      while (S.queue.length && S.vad) {
+        if (S.queue.length > 60) S.queue.splice(0, S.queue.length - 60);   // atrasou demais: pula
+        const [frame, i] = S.queue.shift();
+        const p = S.muted ? 0 : await S.vad.prob(frame);
+        meter(p);
+        const ev = S.seg.push(p, i);
+        if (ev && ev.type === "start") onSpeechStart(ev);
+        if (ev && ev.type === "end") onSpeechEnd(ev);
+        if (S.capture && (i - S.capture.from) * FRAME_MS > MAX_CAPTURE_MS) {
+          log("Fala longa demais: mandando o que ouvi.");
+          finish({ start: S.capture.from, end: i, ms: MAX_CAPTURE_MS });
+        }
+      }
+    } catch (e) {
+      log("VAD erro: " + e.message + ". Trocando para o VAD de energia.");
+      S.vad = new EnergyVAD();
+      panel();
+    } finally {
+      S.busy = false;
+    }
+  }
+
+  function meter(p) {
+    $("vadBar").style.width = Math.round(p * 100) + "%";
+    $("vadBar").classList.toggle("speech", !!(S.seg && S.seg.active));
+    $("micBar").style.width = Math.min(100, Math.round(Math.sqrt(S.mic ? S.mic.level : 0) * 220)) + "%";
+  }
+
+  function onSpeechStart(ev) {
+    if (S.capture || !S.on) return;
+    const now = Date.now();
+    const open = now < S.armedUntil || (now < S.followUpUntil && !S.speaker.speaking);
+    if (open) {
+      // já chamaram a Kora (ou ela perguntou algo): esta fala é o comando
+      S.armedUntil = 0; S.followUpUntil = 0;
+      startCapture(ev.start, "", true);
+    }
+    render();
+  }
+
+  function onSpeechEnd(ev) {
+    S.lastSeg = { start: ev.start, end: ev.end, at: Date.now() };
+    if (S.capture) {
+      const c = S.capture;
+      if (!c.noWake && !norm(c.hint) && ev.ms < ONLY_WAKE_MS) {
+        // disse só "Kora": espera o comando (como a Alexa com o anel aceso)
+        S.capture = null;
+        arm();
+        return;
+      }
+      finish(ev);
+    }
+  }
+
+  /* ---------------------------------------------------------------- wake word (provisória: Chrome) */
+  const SRClass = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const Ear = {
+    rec: null, running: false, failures: 0, timer: null, session: 0, startedAt: 0,
+    start() {
+      if (!SRClass || !S.on || S.muted || this.running) return;
+      clearTimeout(this.timer);
+      const r = new SRClass();
+      r.lang = "pt-BR"; r.continuous = true; r.interimResults = true;
+      r.onstart = () => { this.running = true; this.session++; };
+      r.onresult = (e) => { this.failures = 0; onResults(e, this.session); };
+      r.onerror = (e) => {
+        if (e.error === "no-speech" || e.error === "aborted") return;
+        log("Reconhecimento: " + e.error);
+        this.failures++;
+      };
+      r.onend = () => {
+        this.running = false;
+        if (Date.now() - this.startedAt < 1000) this.failures++;
+        if (S.on && !S.muted) this.timer = setTimeout(() => this.start(), Math.min(150 * 2 ** this.failures, 5000));
+      };
+      this.rec = r;
+      this.startedAt = Date.now();
+      try { r.start(); } catch { this.timer = setTimeout(() => this.start(), 1000); }
+    },
+    stop() {
+      clearTimeout(this.timer);
+      if (this.rec) { this.rec.onend = this.rec.onresult = this.rec.onerror = null; try { this.rec.abort(); } catch {} }
+      this.rec = null; this.running = false;
+    },
+  };
+
+  function currentReply() {
+    return S.turn && S.turn.sentences.length ? S.turn.sentences.join(" ") : S.lastReply;
+  }
+  function looksLikeEcho(text) {
+    const said = currentReply();
+    if (!said) return false;
+    const reply = new Set(norm(said).split(" "));
+    const words = norm(text).split(" ").filter((w) => w.length > 2);
+    return !!words.length && words.filter((w) => reply.has(w)).length / words.length >= 0.6;
+  }
+
+  function onResults(e, session) {
+    for (let k = e.resultIndex; k < e.results.length; k++) {
+      const res = e.results[k];
+      const text = (res[0].transcript || "").trim();
+      if (!text) continue;
+      const key = session + ":" + k;
+      $("live").textContent = text;
+      const c = S.capture;
+      if (c && c.wakeKey === key) { c.hint = KoraWake.detect(text, { sensitivity: "alta" }).cmd || c.hint; continue; }
+      if (c && c.noWake && c.t <= Date.now()) {
+        if (!looksLikeEcho(text)) c.hint = text;
+        continue;
+      }
+      let w = KoraWake.detect(text, { sensitivity: settings.sensitivity, confidence: res.isFinal ? res[0].confidence : undefined });
+      // a própria Kora dizendo "Kora" no alto-falante não pode acordá-la
+      if (w.wake && S.speaker.speaking && looksLikeEcho(text)) w = { wake: false };
+      if (w.wake) onWake(key, w.cmd, w.word);
+      else if (Date.now() < S.armedUntil && res.isFinal && !looksLikeEcho(text) && !S.capture) {
+        // armada, mas o VAD não pegou o começo (voz baixa): usa o trecho que tiver
+        S.armedUntil = 0;
+        startCapture(S.lastSeg ? S.lastSeg.start : Math.max(0, S.mic.index - 60), text, true);
+        finish(S.lastSeg && Date.now() - S.lastSeg.at < 1500 ? S.lastSeg : { start: S.capture.from, end: S.mic.index, ms: 0 });
+      }
+    }
+  }
+
+  function onWake(key, cmd, word) {
+    if (S.capture && S.capture.wakeKey === key) return;
+    log(`Ouvi “Kora” (${word}).`);
+    beep(880, 90);
+    S.speaker.duck(true);
+    if (S.turn || S.speaker.speaking) interrupt();     // "Kora, para" / nova pergunta no meio da resposta
+    fetch("/api/warm", { method: "POST" }).catch(() => {});
+    S.armedUntil = 0; S.followUpUntil = 0;
+    const recent = S.lastSeg && Date.now() - S.lastSeg.at < 1500;
+    if (S.seg.active) {
+      startCapture(S.seg.start, cmd, false, key);       // ainda falando: o VAD termina a captura
+    } else if (recent) {
+      // o reconhecimento chegou depois do VAD: a fala já terminou
+      if (norm(cmd)) { startCapture(S.lastSeg.start, cmd, false, key); finish(S.lastSeg); }
+      else arm();
+    } else {
+      // reconheceu sem o VAD ter visto fala (voz muito baixa): grava os últimos 3 s
+      startCapture(Math.max(0, S.mic.index - Math.round(3000 / FRAME_MS)), cmd, false, key);
+      setTimeout(() => { if (S.capture && S.capture.wakeKey === key && !S.seg.active) finish({ start: S.capture.from, end: S.mic.index, ms: 0 }); }, 800);
+    }
+    render();
+  }
+
+  function startCapture(from, hint, noWake, wakeKey = null) {
+    S.capture = { from, hint, noWake, wakeKey, t: Date.now() };
+    S.speaker.duck(true);
+    render();
+  }
+
+  function arm() {
+    const until = Date.now() + ARM_MS;
+    S.armedUntil = until;
+    S.speaker.duck(true);
+    render();
+    setTimeout(() => {
+      if (S.armedUntil !== until) return;
+      S.armedUntil = 0;
+      beep(440, 120);                                    // tom baixo: parei de ouvir
+      if (!S.turn) S.speaker.duck(false);
+      render();
+    }, ARM_MS + 50);
+  }
+
+  /* ---------------------------------------------------------------- comandos locais (sem nuvem) */
+  const STOP_RE = /^(para|pare|parar|chega|silencio|cancela|cancelar|cala a boca|fica quieta|quieta|stop|pode parar|deixa|esquece)$/;
+  function localIntent(text) {
+    const n = norm(text);
+    if (!n) return false;
+    if (STOP_RE.test(n)) { interrupt(); log("Parado por voz."); return true; }
+    let m = n.match(/^(?:volume|volume no|volume em|volume para) (\d{1,3})$/);
+    if (m) { setVolume(+m[1] <= 10 ? +m[1] / 10 : +m[1] / 100); return true; }
+    if (/^(aumenta|sobe|aumentar)( o)? (volume|som)$|^mais alto$/.test(n)) { setVolume(settings.volume + 0.2); return true; }
+    if (/^(abaixa|diminui|baixa|abaixar|diminuir)( o)? (volume|som)$|^mais baixo$/.test(n)) { setVolume(settings.volume - 0.2); return true; }
+    return false;
+  }
+
+  /* ---------------------------------------------------------------- fim da fala: manda para a nuvem */
+  function sttMode() {
+    if (!S.health || S.health.stt.provider === "navegador") return "navegador";
+    return settings.stt === "navegador" ? "navegador" : "servidor";
+  }
+
+  async function finish(seg) {
+    const c = S.capture;
+    if (!c) return;
+    S.capture = null;
+    const tEnd = performance.now();
+    const pad = Math.round(200 / FRAME_MS);
+    const frames = S.mic.ring.filter((f) => f.i >= c.from && f.i <= seg.end + pad).map((f) => f.data);
+    render();
+
+    if (localIntent(c.hint)) { S.speaker.duck(false); render(); return; }
+
+    const mode = sttMode();
+    if (mode === "navegador") {
+      // sem transcrição na nuvem: espera um pouco o Chrome terminar de entender
+      for (let i = 0; i < 12 && !norm(c.hint); i++) await new Promise((r) => setTimeout(r, 100));
+      if (!norm(c.hint)) { log("Não entendi o comando."); beep(440, 120); S.speaker.duck(false); render(); return; }
+      return send({ text: c.hint }, "/api/kora", c.hint, tEnd);
+    }
+    if (frames.length < 4) { log("Fala curta demais."); S.speaker.duck(false); render(); return; }
+    const wav = encodeWav(frames);
+    log(`Áudio: ${(frames.length * FRAME_MS / 1000).toFixed(1)} s, ${Math.round(wav.length / 1024)} KB.`);
+    return send({ audio: bytesToB64(wav), hint: c.hint }, "/api/kora/voz", c.hint || "(áudio)", tEnd);
+  }
+
+  function interrupt() {
+    const t = S.turn;
+    if (t) {
+      t.controller.abort();
+      History.add(t.user, t.sentences.length ? t.sentences.join(" ") + " (interrompida)" : "(interrompida antes de responder)");
+      S.turn = null;
+    }
+    if (S.speaker) { S.speaker.stop(); S.speaker.duck(false); }
+    render();
+  }
+
+  async function send(body, url, label, tEnd) {
+    interrupt();
+    const turn = { user: label, controller: new AbortController(), sentences: [], tEnd, ms: {} };
+    S.turn = turn;
+    $("heard").textContent = label;
+    $("reply").textContent = "";
+    $("lat").textContent = "";
+    S.speaker.begin();
+    S.speaker.duck(false);
+    render();
+    let done = null;
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: turn.controller.signal,
+        body: JSON.stringify({ ...body, history: History.get(), tts: "server", audio_format: "pcm" }),
+      });
+      if (!res.ok || !res.body) {
+        let msg = "HTTP " + res.status;
+        try { msg += ": " + (await res.json()).detail; } catch {}
+        throw new Error(msg);
+      }
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { value, done: end } = await reader.read();
+        if (end) break;
+        buf += dec.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+          if (!line.trim() || S.turn !== turn) continue;
+          const ev = JSON.parse(line);
+          if (ev.t === "heard") {
+            turn.user = ev.d || label;
+            $("heard").textContent = ev.d || "(nada)";
+            log(`Nuvem entendeu (${ev.stt}, ${ev.ms} ms): ${ev.d}`);
+          } else if (ev.t === "sent") {
+            turn.sentences.push(ev.d);
+            $("reply").textContent = turn.sentences.join(" ");
+          } else if (ev.t === "audio") {
+            const bytes = b64ToBytes(ev.d);
+            if (ev.f === "pcm16") S.speaker.pushPcm(bytes, ev.sr); else S.speaker.pushMp3(bytes);
+          } else if (ev.t === "say") {
+            if (ev.why) log("Voz da nuvem falhou (" + ev.why + "): usando a voz do navegador.");
+            S.speaker.speakBrowser(ev.d);
+          } else if (ev.t === "meta") {
+            log(`rota: ${ev.route}${ev.tools && ev.tools.length ? " · tools: " + ev.tools.join(", ") : ""}`);
+          } else if (ev.t === "tool") {
+            log(`tool ${ev.name} (${ev.ms} ms)`);
+          } else if (ev.t === "error") {
+            log("Erro: " + ev.d);
+          } else if (ev.t === "done") {
+            done = ev;
+          }
+        }
+      }
+      if (S.turn === turn) S.speaker.end();
+      if (done && S.turn === turn) {
+        S.lastReply = done.reply;
+        History.add(turn.user, done.reply);
+        turn.ms = done.ms || {};
+        showLatency(turn);
+        log("Kora: " + done.reply);
+      }
+    } catch (e) {
+      if (e.name !== "AbortError") {
+        log("Erro: " + e.message);
+        if (S.turn === turn) { S.speaker.stop(); S.speaker.speakBrowser("Estou sem conexão com a nuvem."); }
+      }
+    } finally {
+      if (S.turn === turn) S.turn = null;
+      render();
+    }
+  }
+
+  function showLatency(turn) {
+    const m = turn.ms;
+    const parts = [];
+    if (m.stt != null) parts.push(`transcrição ${m.stt} ms`);
+    if (m.llm_ttft != null) parts.push(`IA ${m.llm_ttft} ms`);
+    if (m.first_audio != null) parts.push(`1º áudio ${m.first_audio} ms`);
+    if (turn.audible != null) parts.push(`você ouviu em ${turn.audible} ms`);
+    $("lat").textContent = parts.join(" · ");
+  }
+
+  function onSpeaking(on) {
+    const t = S.turn;
+    if (on && t && t.audible == null) {
+      t.audible = Math.round(performance.now() - t.tEnd);
+      showLatency(t);
+    }
+    if (!on) {
+      const asked = /\?\s*$/.test(S.lastReply);
+      if (settings.followUp === "always" || (settings.followUp === "question" && asked)) {
+        S.followUpUntil = Date.now() + FOLLOW_UP_MS;
+        setTimeout(render, FOLLOW_UP_MS + 50);
+      }
+      S.speaker.duck(false);
+    }
+    render();
+  }
+
+  /* ---------------------------------------------------------------- botões físicos */
+  function setVolume(v) {
+    settings.volume = Math.max(0.05, Math.min(1, Math.round(v * 20) / 20));
+    save();
+    if (S.speaker) S.speaker.setVolume(settings.volume);
+    $("volLabel").textContent = Math.round(settings.volume * 10);
+    document.documentElement.style.setProperty("--vol", settings.volume);
+    beep(700, 60);
+  }
+
+  function action() {
+    if (!S.on) return powerOn();
+    if (S.turn || S.speaker.speaking) return interrupt();
+    if (S.capture) return finish({ start: S.capture.from, end: S.mic.index, ms: 0 });
+    beep(880, 90);
+    arm();
+  }
+
+  function toggleMute() {
+    if (!S.on) return;
+    S.muted = !S.muted;
+    S.mic.setEnabled(!S.muted);
+    if (S.muted) { Ear.stop(); S.capture = null; S.armedUntil = 0; S.seg.reset(); }
+    else Ear.start();
+    $("mute").classList.toggle("on", S.muted);
+    render();
+  }
+
+  /* ---------------------------------------------------------------- painel */
+  async function loadHealth() {
+    try {
+      S.health = await (await fetch("/api/health")).json();
+    } catch { S.health = null; }
+    panel();
+  }
+
+  function panel() {
+    const h = S.health;
+    const rows = [
+      ["Wake word", SRClass ? "“Kora” pelo reconhecimento do Chrome (provisório)" : "indisponível neste navegador: use o botão de ação"],
+      ["Detector de fala", S.vad ? S.vad.name : "carrega ao ligar"],
+      ["Eco e ruído", S.mic ? (S.mic.echoCancellation === false ? "eco desligado neste navegador" : "cancelamento do navegador ligado") : "carrega ao ligar"],
+      ["Comando enviado como", sttMode() === "servidor" ? "áudio WAV 16 kHz" : "texto do Chrome"],
+    ];
+    $("device").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+    const cloud = h ? [
+      ["Transcrição", h.stt.provider === "navegador" ? "sem chave: usa o texto do Chrome" : `${h.stt.provider} (${h.stt.model})`],
+      ["IA", h.llm_ready ? h.model : "sem OPENROUTER_API_KEY"],
+      ["Voz", h.tts.ready ? `${h.tts.provider} (${h.tts.model})` : `${h.tts.provider}: falta a chave`],
+      ["Casa", h.home_assistant ? `Home Assistant, ${h.ha_entities} aparelhos` : "Home Assistant desligado"],
+    ] : [["Servidor", "sem resposta de /api/health"]];
+    $("cloud").innerHTML = cloud.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+    $("sttSel").disabled = !h || h.stt.provider === "navegador";
+  }
+
+  function bindSettings() {
+    const bind = (id, key, after) => {
+      const el = $(id);
+      el.value = settings[key];
+      el.onchange = () => { settings[key] = el.value; save(); if (after) after(); };
+    };
+    bind("sttSel", "stt", panel);
+    bind("sensSel", "sensitivity");
+    bind("endSel", "endSilence", () => S.seg && S.seg.configure({ endSilenceMs: +settings.endSilence }));
+    bind("soundSel", "wakeSound");
+    bind("followSel", "followUp");
+  }
+
+  /* ---------------------------------------------------------------- início */
+  $("power").onclick = () => (S.on ? powerOff() : powerOn());
+  $("action").onclick = action;
+  $("mute").onclick = toggleMute;
+  $("volUp").onclick = () => setVolume(settings.volume + 0.1);
+  $("volDown").onclick = () => setVolume(settings.volume - 0.1);
+  $("clearLog").onclick = () => { $("log").textContent = ""; };
+  window.addEventListener("keydown", (e) => {
+    if (e.target.closest && e.target.closest("select,input,textarea")) return;
+    if (e.code === "Space") { e.preventDefault(); action(); }
+    if (e.key === "m") toggleMute();
+  });
+  bindSettings();
+  $("volLabel").textContent = Math.round(settings.volume * 10);
+  document.documentElement.style.setProperty("--vol", settings.volume);
+  setInterval(render, 500);
+  render();
+  loadHealth();
+
+  window.KoraDevice = { S, settings, powerOn, powerOff, action, finish, send };   // para depurar no console
+})();
