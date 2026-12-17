@@ -48,7 +48,30 @@ async def warm() -> None:
         pass
 
 
-def _body(messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int | None = None) -> dict[str, Any]:
+_FAST_MODE = {"exa": "fast", "parallel": "basic"}  # parallel turbo só fala inglês e japonês
+
+
+def web_plugin() -> dict[str, Any]:
+    """Plugin de pesquisa na web do OpenRouter (mesma chave, cobrado nos créditos)."""
+    plugin: dict[str, Any] = {
+        "id": "web",
+        "max_results": config.WEB_RESULTS,
+        "search_prompt": (
+            "Pesquisa na web feita agora. Responda só com base nestes resultados, em pt-BR, sem "
+            "links nem nomes de sites no texto. Se eles não responderem a pergunta, diga que não "
+            "encontrou essa informação, sem chutar."
+        ),
+    }
+    if config.WEB_ENGINE:
+        plugin["engine"] = config.WEB_ENGINE
+        mode = config.WEB_MODE or _FAST_MODE.get(config.WEB_ENGINE)
+        if mode:
+            plugin["mode"] = mode
+    return plugin
+
+
+def _body(messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int | None = None,
+          web: bool = False) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": config.OPENROUTER_MODEL,
         "messages": messages,
@@ -65,16 +88,18 @@ def _body(messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_token
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
+    if web:
+        body["plugins"] = [web_plugin()]
     return body
 
 
 async def stream_chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]],
-                      max_tokens: int | None = None) -> AsyncIterator[Delta]:
+                      max_tokens: int | None = None, web: bool = False) -> AsyncIterator[Delta]:
     """Yields text deltas as they arrive; the last item carries tool calls and usage."""
     headers = {"Authorization": f"Bearer {config.OPENROUTER_API_KEY}", "X-Title": "Kora"}
     t0 = time.perf_counter()
     for attempt in range(2):
-        body = _body(messages, tools, max_tokens)
+        body = _body(messages, tools, max_tokens, web)
         async with http.stream("POST", URL, headers=headers, json=body) as resp:
             if resp.status_code >= 400:
                 err = (await resp.aread()).decode(errors="replace")

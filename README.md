@@ -38,6 +38,21 @@ Curta por padrão, como a Alexa: a resposta primeiro, em 1 ou 2 frases (`KORA_MA
 Quando você pede para explicar, passo a passo, receita ou "fala mais", ela responde mais longo
 (`KORA_MAX_TOKENS_LONG`), com os passos em ordem. A regra está em `kora/router.py` (`wants_long`).
 
+## Sem inventar
+
+A Kora não chuta. Cada pergunta passa por um roteador (`kora/router.py`) antes do modelo:
+
+1. **Hora e data**: respondidas no próprio servidor, com o relógio de `KORA_TZ`. Zero custo.
+2. **Casa**: comandos claros vão direto para o Home Assistant.
+3. **Coisas que mudam** (preço, cotação, clima, notícia, resultado de jogo, "atualmente"...):
+   o modelo responde na mesma chamada com a **pesquisa na web do OpenRouter** ligada
+   (motor Exa, modo fast, 3 resultados, US$0,007 por pesquisa) e só com o que achou.
+4. **O resto**: o modelo conversa, recebe a hora certa em toda chamada e tem a ferramenta
+   `pesquisar_web` para o que o roteador não reconheceu. Sem ferramenta, diz que não sabe.
+
+Ela também avisa que ainda não tem agenda, e-mail, lembretes nem música, em vez de fingir.
+`KORA_WEB_SEARCH=off` desliga a pesquisa.
+
 ## Chaves
 
 | Variável | Para quê |
@@ -60,6 +75,7 @@ Com as duas chaves de voz, `KORA_TTS_PROVIDER=elevenlabs` ou `cartesia` escolhe 
 node tests/wake.test.js
 node tests/vad.test.js     # o Silero só roda se o onnxruntime-node estiver instalado
 python tests/test_resposta.py
+python tests/test_sem_inventar.py
 python tests/test_nuvem_mock.py
 ```
 

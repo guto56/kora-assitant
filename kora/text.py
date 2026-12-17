@@ -25,13 +25,35 @@ def norm(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
-WAKE_WORDS = {"kora", "cora", "korah", "korra", "quora"}
+WAKE_WORDS = {"kora", "cora", "korah", "korra", "quora", "corra", "corre", "core", "cura", "kura", "koora"}
+
+
+def _edit(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _is_wake(word: str, comma: bool) -> bool:
+    w = norm(word)
+    if w in WAKE_WORDS:
+        return True
+    # A transcrição às vezes troca "Kora," por "Agora,", "Cara," ou "Hora,": só com vírgula
+    # logo depois (é como a pessoa chama) e só a primeira palavra.
+    return comma and 3 <= len(w) <= 6 and min(_edit(w, "kora"), _edit(w, "cora")) <= 2
 
 
 def strip_wake(text: str) -> str:
-    """Removes the wake word typed or spoken at the start or end ("Kora, acende a luz")."""
+    """Removes the wake word typed or spoken at the start or end ("Kora, acende a luz",
+    "Corre, que horas são?")."""
     words = text.strip().split()
-    while words and norm(words[0]) in WAKE_WORDS:
+    while len(words) > 1 and _is_wake(words[0], words[0].endswith(",")):
+        words.pop(0)
+    if len(words) == 1 and norm(words[0]) in WAKE_WORDS:
         words.pop(0)
     while words and norm(words[-1]) in WAKE_WORDS:
         words.pop()

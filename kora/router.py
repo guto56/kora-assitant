@@ -3,7 +3,10 @@
   1. Local intents      — clock/date/etc. Pure Python, ~0 ms, no tokens.
   2. Direct integrations — clear Home Assistant commands, matched against
                            cached entity names. One HTTP call, no tokens.
-  3. LLM + routed tools  — only the tools whose keywords match the text are
+  3. Web search          — perguntas sobre coisas que mudam (preço, cotação, clima,
+                           notícia, resultado de jogo...) vão direto para o LLM com a
+                           pesquisa na web ligada: responde só com o que achou.
+  4. LLM + routed tools  — only the tools whose keywords match the text are
                            sent (capped), plus short per-integration context.
                            Nothing matched: plain chat, no tool schemas at all,
                            except a tiny meta-tool that can look tools up.
@@ -23,9 +26,15 @@ from .text import data_extenso, hora_falada, norm, now
 
 SYSTEM_PROMPT = (
     "Você é Kora, assistente de voz doméstica. Fale em pt-BR natural, sem markdown, listas, "
-    "emojis ou URLs: o texto vira áudio. Seja precisa: se não souber ou não tiver certeza, diga. "
-    "Use ferramentas só quando o pedido exigir; depois confirme em poucas palavras. Nunca diga que "
-    "fez uma ação sem ter usado uma ferramenta. Se faltar informação, pergunte de forma breve."
+    "emojis ou URLs: o texto vira áudio. Regra mais importante: nunca invente. Não chute números, "
+    "preços, cotações, clima, notícias, resultados, horários, compromissos, nomes ou fatos. A hora "
+    "e a data certas estão na mensagem do sistema logo antes da pergunta: use só elas. Para "
+    "qualquer coisa que muda com o tempo ou que você não sabe com certeza, use a ferramenta "
+    "pesquisar_web. Se não tiver ferramenta ou o resultado não responder, diga que não sabe ou "
+    "que não encontrou, numa frase. Você não tem acesso a agenda, e-mail, mensagens, contatos, "
+    "lembretes, alarmes nem música: se pedirem, diga que ainda não faz isso. Nunca diga que fez "
+    "uma ação ou consultou algo sem ter usado uma ferramenta. Se faltar informação, pergunte de "
+    "forma breve."
 )
 
 # Tamanho da resposta, como a Alexa: curta por padrão (cabe num fôlego, a resposta primeiro),
@@ -54,9 +63,43 @@ def wants_long(text: str) -> bool:
     return bool(_LONG_RE.search(norm(text)))
 
 
+# Perguntas sobre o mundo que mudam com o tempo: a resposta vem da web, nunca da memória do modelo.
+_WEB_RE = re.compile(
+    r"\b(preco|precos|cotacao|cotacoes|valor (do|da|de|dos|das|atual)|quanto (custa|custam|ta|esta|"
+    r"estao|vale|valem|e o|e a|ficou)|bitcoin|btc|ethereum|cripto\w*|dolar|euro|libra|bolsa|ibovespa|"
+    r"acoes|acao da|clima|previsao|vai chover|chuva|temperatura|quantos graus|tempo (hoje|amanha|agora|em|"
+    r"no|na|la)|noticia\w*|aconteceu|acontecendo|resultado|placar|quem ganhou|quem venceu|ganhou o|jogo "
+    r"(do|da|de)|campeonato|tabela do|lancamento|lancou|ultim[oa]s?|atual|atualmente|agora mesmo|"
+    r"hoje em dia|recente\w*|presidente|eleic\w*|horario de funcionamento|(ta|esta|estao|tao) abert[oa]s?|"
+    r"abre (que|as)|fecha (que|as)|que horas abre|que horas fecha|quantos anos tem|quem e o|quem e a|"
+    r"pesquis\w*|procura na (internet|web)|busca na (internet|web)|na internet|no google)\b"
+)
+# "que horas são em Tóquio" e afins: fuso de outro lugar também é da web.
+_WEB_HORA_RE = re.compile(r"\bhoras? (sao|e|esta) (em|no|na|nos|nas|la)\b")
+# Conversa que não precisa de web mesmo tendo uma palavra da lista ("explica o que é cotação").
+_NOT_WEB_RE = re.compile(r"^(o que (e|significa|quer dizer)|explica|me explica|define|significado)\b")
+
+
+def needs_web(text: str) -> bool:
+    """A pergunta é sobre algo que muda (preço, clima, notícia, resultado...) e precisa da web?"""
+    if not config.WEB_SEARCH:
+        return False
+    t = norm(text)
+    if _NOT_WEB_RE.search(t) and not re.search(r"\b(hoje|agora|atual|atualmente)\b", t):
+        return False
+    return bool(_WEB_RE.search(t) or _WEB_HORA_RE.search(t))
+
+
+def time_context() -> str:
+    """Hora e data reais (fuso KORA_TZ), numa mensagem curta logo antes da pergunta."""
+    dt = now()
+    return (f"Agora são {dt.hour:02d}:{dt.minute:02d} de {data_extenso(dt)}, no horário de "
+            f"{config.KORA_TZ.split('/')[-1].replace('_', ' ')}.")
+
+
 @dataclass
 class Route:
-    kind: str  # "local" | "direct" | "llm"
+    kind: str  # "local" | "direct" | "web" | "llm"
     reply: str | None = None
     tools: list[Tool] = field(default_factory=list)
     context: list[str] = field(default_factory=list)
@@ -74,7 +117,8 @@ def local_intent(pattern: str):
     return deco
 
 
-@local_intent(r"^(que|q) ?horas?( (sao|e))?( agora)?$|^(me )?(diz|fala) (as|a) horas?$|^horas?$")
+@local_intent(r"(^|\b(sabe|me diz|me fala|diz|fala|voce sabe|kora|cora) )(que|q) ?horas?( (sao|e))?( agora)?( por favor)?$"
+              r"|^(me )?(diz|fala) (as|a) horas?( por favor)?$|^horas?$|^(que|qual) (e )?a hora( agora)?$")
 async def _hora(_t, _h):
     dt = now()
     if dt.hour == 0 and dt.minute == 0:
@@ -115,6 +159,22 @@ async def _meta_placeholder(_args: dict[str, Any]) -> str:
     return "Use o resultado da busca."
 
 
+async def _web_placeholder(_args: dict[str, Any]) -> str:
+    return "A pesquisa roda na próxima chamada."
+
+
+WEB_TOOL = Tool(
+    name="pesquisar_web",
+    description=("Pesquisa na internet agora. Use para qualquer fato que muda com o tempo ou que você "
+                 "não sabe com certeza: preços, cotações, clima, notícias, resultados, horários de "
+                 "lugares, pessoas, lançamentos."),
+    parameters={"type": "object", "properties": {"consulta": {"type": "string", "description": "o que pesquisar"}},
+                "required": ["consulta"]},
+    handler=_web_placeholder,
+    group="web",
+)
+
+
 META_TOOL = Tool(
     name="buscar_ferramentas",
     description="Procura ferramentas extras (casa, automações, apps) quando o pedido exige uma ação que você não tem.",
@@ -136,14 +196,20 @@ async def route(text: str, history: list[dict[str, str]]) -> Route:
     if direct:
         return Route("direct", reply=direct)
 
-    tools = [tool for tool in registry.select(text, config.MAX_TOOLS_PER_CALL) if tool.group != "meta"]
+    if needs_web(text):
+        return Route("web")
+
+    tools = [tool for tool in registry.select(text, config.MAX_TOOLS_PER_CALL)
+             if tool.group not in ("meta", "web")]
     context: list[str] = []
     if any(tool.group == "ha" for tool in tools):
         hint = ha.candidates_hint(text)
         if hint:
             context.append(hint)
-    if not tools and len(registry.tools) > 1:
+    if not tools and any(t.group not in ("meta", "web") for t in registry.tools.values()):
         tools = [META_TOOL]
+    if config.WEB_SEARCH:
+        tools.append(WEB_TOOL)  # o modelo pesquisa o que o roteador não reconheceu, em vez de chutar
     return Route("llm", tools=tools, context=context)
 
 
@@ -157,11 +223,13 @@ def build_messages(text: str, history: list[dict[str, str]], context: list[str],
     for item in history[-config.LLM_HISTORY_MESSAGES:]:
         if item.get("role") in ("user", "assistant") and item.get("content"):
             messages.append({"role": item["role"], "content": str(item["content"])[:400]})
-    if context:
-        messages.append({"role": "system", "content": "\n".join(context)})
+    # Hora certa por último (muda a cada minuto, então fica fora do prefixo que o provedor guarda).
+    messages.append({"role": "system", "content": "\n".join([*context, time_context()])})
     messages.append({"role": "user", "content": text})
     return messages
 
 
 def register_builtin() -> None:
     registry.register(META_TOOL)
+    if config.WEB_SEARCH:
+        registry.register(WEB_TOOL)
