@@ -145,12 +145,16 @@ async def llm_turn(req: CommandRequest, r: router.Route, say, emit, timings, t0)
     messages = router.build_messages(req.text, req.history, r.context, long)
     max_tokens = config.LLM_MAX_TOKENS_LONG if long else config.LLM_MAX_TOKENS
     tools = list(r.tools)
+    web = r.kind == "web"  # o roteador já viu que precisa da web: pesquisa na mesma chamada
     full = ""
     for _ in range(MAX_TOOL_ROUNDS):
         splitter = SentenceSplitter()
         text_acc = ""
         final = None
-        async for d in llm.stream_chat(messages, [t.schema() for t in tools], max_tokens):
+        if web:
+            timings["web"] = True
+            emit({"t": "tool", "name": "pesquisar_web", "ms": 0})
+        async for d in llm.stream_chat(messages, [] if web else [t.schema() for t in tools], max_tokens, web):
             if d.text:
                 text_acc += d.text
                 for s in splitter.feed(d.text):
@@ -166,8 +170,13 @@ async def llm_turn(req: CommandRequest, r: router.Route, say, emit, timings, t0)
             u = final.usage
             timings["tokens_in"] = timings.get("tokens_in", 0) + (u.get("prompt_tokens") or 0)
             timings["tokens_out"] = timings.get("tokens_out", 0) + (u.get("completion_tokens") or 0)
-        if not final or not final.tool_calls:
+        if web or not final or not final.tool_calls:
             return full
+        if any(tc["function"]["name"] == router.WEB_TOOL.name for tc in final.tool_calls):
+            # O modelo pediu pesquisa: refaz a mesma pergunta com a web ligada, sem ferramentas.
+            log.info("modelo pediu pesquisa na web: %s", [tc["function"]["arguments"] for tc in final.tool_calls])
+            web = True
+            continue
 
         messages.append({"role": "assistant", "content": text_acc or None, "tool_calls": final.tool_calls})
         spoken: list[str] = []

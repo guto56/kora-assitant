@@ -73,6 +73,14 @@ TTS = _pick_tts()
 STT = _pick_stt()
 KORA_TZ = _env("KORA_TZ", "America/Cuiaba")
 
+# Pesquisa na web pelo próprio OpenRouter (plugin "web"): usa a mesma OPENROUTER_API_KEY.
+# exa (padrão): US$0,007 por pesquisa, modo fast (~450 ms); instant (~250 ms) é mais rápido e raso.
+# parallel: US$0,005 no modo basic (~1 s); o turbo, de US$0,001, só funciona em inglês e japonês.
+WEB_SEARCH = _env("KORA_WEB_SEARCH", "on").lower() not in ("off", "0", "false", "nao", "não")
+WEB_ENGINE = _env("KORA_WEB_ENGINE", "exa")
+WEB_MODE = _env("KORA_WEB_MODE", "")  # vazio = exa: fast, parallel: basic
+WEB_RESULTS = int(_env("KORA_WEB_RESULTS", "3"))
+
 HA_URL = _env("HA_URL").rstrip("/")
 HA_TOKEN = _env("HA_TOKEN")
 HA_REFRESH_SECONDS = int(_env("HA_REFRESH_SECONDS", "300"))
