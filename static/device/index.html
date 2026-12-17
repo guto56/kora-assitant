@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kora · caixinha simulada</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e8eaf0; --muted: #8a92a6;
+    --led: #3a3f4b; --vol: .8;
+    --idle: #2a3550; --armed: #2fd3ff; --capturing: #2fd3ff; --thinking: #7b6cff; --speaking: #39e6b0;
+    --muted-led: #ff4d5e; --error: #ff9b3d;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 40px; display: grid; grid-template-columns: 380px 1fr; gap: 28px; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+  a { color: #7fb4ff; }
+
+  /* ------------------------------------------------ o aparelho */
+  .device { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+  .puck {
+    position: relative; width: 280px; height: 280px; border-radius: 50%;
+    background: radial-gradient(circle at 50% 38%, #2b2f38 0%, #1a1d24 60%, #121419 100%);
+    box-shadow: 0 30px 60px #0008, inset 0 2px 0 #ffffff10, inset 0 -8px 24px #0006;
+    display: grid; place-items: center;
+  }
+  .ring {
+    position: absolute; inset: 10px; border-radius: 50%;
+    border: 7px solid var(--led); transition: border-color .25s, box-shadow .25s, opacity .25s;
+  }
+  .grill {
+    width: 170px; height: 170px; border-radius: 50%;
+    background-image: radial-gradient(#0c0d10 1.6px, transparent 1.8px); background-size: 11px 11px;
+    opacity: .9;
+  }
+  .buttons { position: absolute; inset: 0; }
+  .btn {
+    position: absolute; width: 46px; height: 46px; border-radius: 50%; border: 0; cursor: pointer;
+    background: #262a33; color: #c9cedb; font-size: 19px; display: grid; place-items: center;
+    box-shadow: inset 0 1px 0 #ffffff14, 0 2px 6px #0007;
+  }
+  .btn:active { transform: scale(.94); }
+  .btn.action { top: 34px; left: 50%; translate: -50% 0; }
+  .btn.mute { bottom: 34px; left: 50%; translate: -50% 0; }
+  .btn.mute.on { background: #5a1d24; color: #ff8a95; }
+  .btn.down { left: 34px; top: 50%; translate: 0 -50%; }
+  .btn.up { right: 34px; top: 50%; translate: 0 -50%; }
+  .status { font-size: 17px; font-weight: 600; min-height: 26px; text-align: center; }
+  .power { background: #2e6bff; color: #fff; border: 0; border-radius: 999px; padding: 10px 22px; font-size: 15px; cursor: pointer; }
+  body:not([data-state="off"]):not([data-state="error"]) .power { background: #2a2f3a; color: var(--muted); }
+  .hint { color: var(--muted); font-size: 12.5px; text-align: center; max-width: 320px; }
+  .meters { width: 280px; display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
+  .meter { height: 6px; background: #20242d; border-radius: 3px; overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; background: #4a5268; transition: width .06s; }
+  .meter i.speech { background: var(--speaking); }
+
+  /* estados do anel (como o LED da Alexa) */
+  body[data-state="off"] .ring { border-color: #22252c; }
+  body[data-state="boot"] .ring { border-color: var(--armed); animation: spin 1s linear infinite; border-top-color: transparent; }
+  body[data-state="idle"] .ring { border-color: var(--idle); }
+  body[data-state="armed"] .ring, body[data-state="followup"] .ring { border-color: var(--armed); box-shadow: 0 0 26px var(--armed); animation: breathe 1.2s ease-in-out infinite; }
+  body[data-state="capturing"] .ring { border-color: var(--capturing); box-shadow: 0 0 34px var(--capturing); }
+  body[data-state="thinking"] .ring { border-color: var(--thinking); border-right-color: transparent; animation: spin .9s linear infinite; box-shadow: 0 0 22px var(--thinking); }
+  body[data-state="speaking"] .ring { border-color: var(--speaking); box-shadow: 0 0 30px var(--speaking); animation: breathe .7s ease-in-out infinite; }
+  body[data-state="muted"] .ring { border-color: var(--muted-led); box-shadow: 0 0 20px var(--muted-led); }
+  body[data-state="error"] .ring { border-color: var(--error); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes breathe { 50% { opacity: .55; } }
+
+  /* ------------------------------------------------ painel */
+  .cards { display: grid; gap: 14px; align-content: start; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 600px) { .split { grid-template-columns: 1fr; } }
+  dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13.5px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+  .say { font-size: 15px; min-height: 22px; }
+  .say small { color: var(--muted); display: block; font-size: 12px; }
+  #live { color: var(--muted); font-style: italic; font-size: 13px; min-height: 18px; }
+  #lat { color: #9fd3b8; font-size: 12.5px; min-height: 18px; }
+  .settings { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+  label { font-size: 12.5px; color: var(--muted); display: grid; gap: 4px; }
+  select { background: #10131a; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 13.5px; }
+  pre { margin: 0; max-height: 220px; overflow: auto; font-size: 12px; color: #b5bccb; white-space: pre-wrap; }
+  .row { display: flex; justify-content: space-between; align-items: center; }
+  .link { background: none; border: 0; color: #7fb4ff; cursor: pointer; font-size: 12.5px; padding: 0; }
+</style>
+</head>
+<body data-state="off">
+<main>
+  <section class="device">
+    <div>
+      <h1>Kora · caixinha simulada</h1>
+      <p class="sub">O que roda na caixinha está deste lado. Transcrição, IA e voz ficam na nuvem. <a href="/classico">Página antiga</a></p>
+    </div>
+    <div class="puck">
+      <div class="ring"></div>
+      <div class="grill"></div>
+      <div class="buttons">
+        <button class="btn action" id="action" title="Ação: falar ou parar (espaço)">●</button>
+        <button class="btn down" id="volDown" title="Volume −">−</button>
+        <button class="btn up" id="volUp" title="Volume +">+</button>
+        <button class="btn mute" id="mute" title="Desligar microfone (M)">⊘</button>
+      </div>
+    </div>
+    <div class="status" id="status">Desligada</div>
+    <button class="power" id="power">Ligar a Kora</button>
+    <div class="meters">
+      <div class="row"><span>Microfone</span><span>volume <b id="volLabel">8</b></span></div>
+      <div class="meter"><i id="micBar"></i></div>
+      <span>Detector de fala</span>
+      <div class="meter"><i id="vadBar"></i></div>
+    </div>
+    <p class="hint">Diga “Kora” e o comando. Espaço = botão de ação, M = microfone. Melhor no Chrome; com fone de ouvido o eco some de vez.</p>
+  </section>
+
+  <section class="cards">
+    <div class="card">
+      <h2>Conversa</h2>
+      <div class="say"><small>Você</small><span id="heard">—</span></div>
+      <div id="live"></div>
+      <div class="say" style="margin-top:8px"><small>Kora</small><span id="reply">—</span></div>
+      <div id="lat"></div>
+    </div>
+
+    <div class="split">
+      <div class="card"><h2>Na caixinha</h2><dl id="device"></dl></div>
+      <div class="card"><h2>Na nuvem</h2><dl id="cloud"></dl></div>
+    </div>
+
+    <div class="card">
+      <h2>Ajustes</h2>
+      <div class="settings">
+        <label>Transcrição
+          <select id="sttSel"><option value="auto">na nuvem (áudio)</option><option value="navegador">texto do Chrome</option></select>
+        </label>
+        <label>Sensibilidade do “Kora”
+          <select id="sensSel"><option value="baixa">baixa</option><option value="media">média</option><option value="alta">alta</option></select>
+        </label>
+        <label>Fim da fala depois de
+          <select id="endSel"><option value="500">0,5 s de silêncio</option><option value="700">0,7 s de silêncio</option><option value="1000">1 s de silêncio</option></select>
+        </label>
+        <label>Bipes
+          <select id="soundSel"><option value="on">ligados</option><option value="off">desligados</option></select>
+        </label>
+        <label>Continuar ouvindo
+          <select id="followSel"><option value="question">quando ela perguntar</option><option value="always">sempre</option><option value="never">nunca</option></select>
+        </label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row"><h2>Registro</h2><button class="link" id="clearLog">limpar</button></div>
+      <pre id="log"></pre>
+    </div>
+  </section>
+</main>
+<audio id="player" preload="none"></audio>
+
+<!-- VAD Silero roda com o onnxruntime-web; se o CDN falhar, a caixinha usa o VAD de energia -->
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.wasm.min.js"></script>
+<script src="/static/wake.js"></script>
+<script src="/static/device/vad.js"></script>
+<script src="/static/device/audio.js"></script>
+<script src="/static/device/firmware.js"></script>
+</body>
+</html>

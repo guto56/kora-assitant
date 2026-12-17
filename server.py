@@ -1,13 +1,20 @@
-"""Kora backend: FastAPI + OpenRouter (streaming) + edge-tts (streaming).
+"""Kora backend ("a nuvem"): FastAPI + OpenRouter (streaming) + voz em streaming.
 
-/api/kora answers with NDJSON events as they happen, so the browser starts
-speaking the first sentence while the LLM is still writing the second:
+A caixinha (static/device/) só faz o que um aparelho barato faria: ouvir, detectar
+"Kora", cortar a fala com VAD, cancelar eco e tocar o áudio. Todo o resto é aqui.
 
+  POST /api/kora      comando em texto (página clássica, campo de texto)
+  POST /api/kora/voz  fala gravada pela caixinha (WAV 16 kHz) -> transcrição na nuvem
+
+Ambos respondem NDJSON enquanto as coisas acontecem, para a voz começar a tocar
+enquanto o LLM ainda escreve a segunda frase:
+
+  {"t":"heard","d":"acende a luz","stt":"elevenlabs"}  o que a nuvem entendeu (só /voz)
   {"t":"meta","route":"llm","tools":["ha_servico"]}
-  {"t":"sent","d":"Luz da sala acesa."}     sentence text (browser TTS speaks it)
-  {"t":"audio","d":"<base64 mp3>"}           server TTS chunks (only if tts=server)
-  {"t":"say","d":"..."}                      server TTS failed: speak this in the browser
-  {"t":"done","reply":"...","ms":{...}}      timings for latency debugging
+  {"t":"sent","d":"Luz da sala acesa."}     texto da frase
+  {"t":"audio","f":"pcm16","sr":24000,"d":"<base64>"}  voz (f="mp3" na página clássica/edge-tts)
+  {"t":"say","d":"...","why":"..."}         a voz da nuvem falhou: fale isto no navegador
+  {"t":"done","reply":"...","ms":{...}}      tempos para medir a latência
 """
 from __future__ import annotations
 
@@ -24,7 +31,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from kora import config, llm, router, tts
+from kora import config, llm, router, stt, tts
 from kora.integrations import homeassistant, mcp_bridge, webhooks
 from kora.integrations.homeassistant import ha
 from kora.registry import registry
@@ -46,12 +53,14 @@ async def lifespan(_app: FastAPI):
     await mcp_bridge.start()
     log.info("model=%s fallbacks=%s reasoning=%s tools=%s", config.OPENROUTER_MODEL,
              config.OPENROUTER_FALLBACKS, config.OPENROUTER_REASONING, sorted(registry.tools))
+    log.info("voz=%s transcrição=%s", tts.describe(), stt.describe())
     warmers = [asyncio.create_task(c) for c in (llm.warm(), ha.refresh(force=True), tts.prewarm())]
     yield
     for w in warmers:
         w.cancel()
     await mcp_bridge.stop()
     await llm.http.aclose()
+    await tts.http.aclose()
 
 
 app = FastAPI(title="Kora", lifespan=lifespan)
@@ -62,29 +71,41 @@ class CommandRequest(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     history: list[dict[str, str]] = []
     tts: Literal["server", "browser"] = "server"
+    audio_format: Literal["mp3", "pcm"] = "mp3"  # a caixinha pede "pcm"
+
+
+class VoiceRequest(BaseModel):
+    audio: str = Field(min_length=100, max_length=1_400_000)  # base64 de WAV 16 kHz mono, até ~30 s
+    hint: str = Field("", max_length=2000)  # o que o Chrome entendeu (reserva se a transcrição falhar)
+    history: list[dict[str, str]] = []
+    tts: Literal["server", "browser"] = "server"
+    audio_format: Literal["mp3", "pcm"] = "pcm"
 
 
 # ---------------------------------------------------------------- TTS pump
-async def tts_pump(sentences: asyncio.Queue, emit, timings: dict[str, float], t0: float) -> None:
-    """Synthesizes every sentence as soon as it exists (in parallel) and emits
-    the audio strictly in order."""
+async def tts_pump(sentences: asyncio.Queue, emit, timings: dict[str, float], t0: float, fmt: str = "mp3") -> None:
+    """Synthesizes every sentence as soon as it exists (in parallel, up to
+    KORA_TTS_CONCURRENCY) and emits the audio strictly in order."""
     order: asyncio.Queue = asyncio.Queue()
     jobs: list[asyncio.Task] = []
+    audio_meta = tts.output_format(fmt)
 
-    async def synth(text: str, q: asyncio.Queue) -> None:
+    async def synth(text: str, q: asyncio.Queue, previous: str) -> None:
         try:
-            async for chunk in tts.stream(text):
+            async for chunk in tts.stream(text, fmt, previous):
                 q.put_nowait(chunk)
         except Exception as exc:
             log.warning("tts failed: %s", exc)
-            q.put_nowait(("fail", text))
+            q.put_nowait(("fail", text, str(exc)[:240]))
         finally:
             q.put_nowait(None)
 
     async def feeder() -> None:
+        previous = ""
         while (s := await sentences.get()) is not None:
             q: asyncio.Queue = asyncio.Queue()
-            jobs.append(asyncio.create_task(synth(s, q)))
+            jobs.append(asyncio.create_task(synth(s, q, previous)))
+            previous = (previous + " " + s).strip()
             order.put_nowait(q)
         order.put_nowait(None)
 
@@ -100,7 +121,7 @@ async def tts_pump(sentences: asyncio.Queue, emit, timings: dict[str, float], t0
                         done = True
                         break
                     if isinstance(item, tuple):
-                        emit({"t": "say", "d": item[1]})
+                        emit({"t": "say", "d": item[1], "why": item[2]})
                     else:
                         batch += item
                     if q.empty():
@@ -108,7 +129,7 @@ async def tts_pump(sentences: asyncio.Queue, emit, timings: dict[str, float], t0
                     item = q.get_nowait()
                 if batch:
                     timings.setdefault("first_audio", round((time.perf_counter() - t0) * 1000))
-                    emit({"t": "audio", "d": base64.b64encode(batch).decode("ascii")})
+                    emit({"t": "audio", **audio_meta, "d": base64.b64encode(batch).decode("ascii")})
     finally:
         feed.cancel()
         for j in jobs:
@@ -185,11 +206,28 @@ async def llm_turn(req: CommandRequest, r: router.Route, say, emit, timings, t0)
     return full or "Pronto."
 
 
-async def orchestrate(req: CommandRequest, emit) -> None:
+async def hear(wav: bytes, hint: str, emit, timings: dict[str, float]) -> str:
+    """Fala gravada pela caixinha -> texto (na nuvem). Se falhar, usa o texto do Chrome."""
+    ts = time.perf_counter()
+    source = stt.PROVIDER
+    try:
+        text = await stt.transcribe(wav)
+    except Exception as exc:
+        if not hint:
+            raise
+        log.warning("stt falhou, usando o texto do navegador: %s", exc)
+        emit({"t": "error", "d": f"transcrição: {exc}"[:300]})
+        text, source = hint, "navegador"
+    timings["stt"] = round((time.perf_counter() - ts) * 1000)
+    emit({"t": "heard", "d": text, "stt": source, "ms": timings["stt"]})
+    return text
+
+
+async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint: str = "") -> None:
     t0 = time.perf_counter()
     timings: dict[str, float] = {}
     sentences: asyncio.Queue | None = asyncio.Queue() if req.tts == "server" else None
-    pump = asyncio.create_task(tts_pump(sentences, emit, timings, t0)) if sentences else None
+    pump = asyncio.create_task(tts_pump(sentences, emit, timings, t0, req.audio_format)) if sentences else None
     spoken: list[str] = []
     route_kind = "?"
 
@@ -204,6 +242,13 @@ async def orchestrate(req: CommandRequest, emit) -> None:
             sentences.put_nowait(text)
 
     try:
+        if wav is not None:
+            heard = await hear(wav, hint, emit, timings)
+            # "Kora, acende a luz" -> "acende a luz"; só "Kora" -> pede de novo
+            req.text = strip_wake(heard)
+            if not req.text:
+                route_kind = "vazio"
+                raise _Empty()
         r = await router.route(req.text, req.history)
         route_kind = r.kind
         emit({"t": "meta", "route": r.kind, "tools": [t.name for t in r.tools]})
@@ -217,6 +262,8 @@ async def orchestrate(req: CommandRequest, emit) -> None:
         if pump:
             pump.cancel()
         raise
+    except _Empty:
+        say(FALLBACK_EMPTY)
     except Exception as exc:
         log.exception("turn failed")
         emit({"t": "error", "d": str(exc.detail if isinstance(exc, HTTPException) else exc)[:300]})
@@ -231,9 +278,13 @@ async def orchestrate(req: CommandRequest, emit) -> None:
     emit({"t": "done", "reply": reply, "route": route_kind, "ms": timings})
 
 
-async def ndjson(req: CommandRequest) -> AsyncIterator[str]:
+class _Empty(Exception):
+    """A transcrição veio vazia (silêncio, ruído ou só "Kora")."""
+
+
+async def ndjson(req: CommandRequest, wav: bytes | None = None, hint: str = "") -> AsyncIterator[str]:
     out: asyncio.Queue = asyncio.Queue()
-    task = asyncio.create_task(orchestrate(req, out.put_nowait))
+    task = asyncio.create_task(orchestrate(req, out.put_nowait, wav, hint))
     task.add_done_callback(lambda _t: out.put_nowait(None))
     try:
         while (ev := await out.get()) is not None:
@@ -245,8 +296,15 @@ async def ndjson(req: CommandRequest) -> AsyncIterator[str]:
 
 # ---------------------------------------------------------------- routes
 @app.get("/")
-async def index():
-    return FileResponse(config.BASE_DIR / "static" / "index.html", headers={"Cache-Control": "no-cache"})
+async def device():
+    """A caixinha simulada: o que rodaria no aparelho físico, no navegador."""
+    return FileResponse(config.BASE_DIR / "static" / "device" / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/classico")
+async def classic():
+    """A página antiga (tudo pelo reconhecimento do Chrome), para comparar."""
+    return FileResponse(config.BASE_DIR / "static" / "classico.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/favicon.ico")
@@ -262,10 +320,31 @@ async def kora_command(req: CommandRequest):
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
+@app.post("/api/kora/voz")
+async def kora_voice(req: VoiceRequest):
+    """A caixinha manda a fala gravada; a nuvem transcreve, responde e fala."""
+    try:
+        wav = base64.b64decode(req.audio, validate=True)
+        stt.check_wav(wav)
+    except (ValueError, stt.STTError) as exc:
+        raise HTTPException(400, f"áudio inválido: {exc}") from None
+    use_stt = stt.PROVIDER != "navegador"
+    if not use_stt and not req.hint.strip():
+        raise HTTPException(400, "sem transcrição no servidor e sem texto do navegador")
+    cmd = CommandRequest(text=req.hint.strip() or "…", history=req.history, tts=req.tts, audio_format=req.audio_format)
+    if not use_stt:  # só o texto do navegador: mesmo caminho do /api/kora
+        cmd.text = strip_wake(cmd.text) or cmd.text
+        return StreamingResponse(ndjson(cmd), media_type="application/x-ndjson",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    return StreamingResponse(ndjson(cmd, wav, req.hint), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 @app.post("/api/warm")
 async def warm(bg: BackgroundTasks):
     """Called by the browser when it hears the wake word, before the command ends."""
     bg.add_task(llm.warm)
+    bg.add_task(tts.warm)
     bg.add_task(ha.refresh)
     return {"ok": True}
 
@@ -275,7 +354,10 @@ async def health():
     return {
         "model": config.OPENROUTER_MODEL,
         "reasoning": config.OPENROUTER_REASONING,
-        "voice": config.KORA_VOICE,
+        "voice": config.KORA_VOICE if tts.PROVIDER == "edge" else tts.describe()["voice"],
+        "tts": tts.describe(),
+        "stt": stt.describe(),
+        "llm_ready": bool(config.OPENROUTER_API_KEY),
         "home_assistant": ha.enabled,
         "ha_entities": len(ha.entities),
         "tools": {name: t.group for name, t in registry.tools.items()},
