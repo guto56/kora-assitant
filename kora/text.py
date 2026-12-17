@@ -60,18 +60,42 @@ _SENTENCE_END = re.compile(r"([.!?…]+)(\s+|$)")
 _SOFT_END = re.compile(r"([,;:])\s+")
 
 
+# Palavras que não devem ficar no fim de um pedaço cortado (soaria truncado).
+_DANGLING = {
+    "a", "o", "as", "os", "um", "uma", "uns", "umas", "de", "da", "do", "das", "dos", "em", "na", "no",
+    "nas", "nos", "e", "ou", "que", "com", "por", "pra", "para", "pelo", "pela", "se", "mas", "seu", "sua",
+    "meu", "minha", "te", "lhe", "ao", "à", "às", "aos", "não", "mais", "muito", "bem",
+}
+
+
 class SentenceSplitter:
     """Cuts a token stream into speakable chunks as early as possible.
 
-    The first chunk may be cut at a comma once it is long enough, so speech
-    starts sooner; later chunks prefer whole sentences.
+    The first chunk is what the person waits for, so it is cut early: at the
+    first comma after a few characters, or, if no punctuation comes, at a
+    word boundary once there are enough words (never right after "de", "a",
+    "que"...). The voice gets the earlier text as previous_text, so the pieces
+    still sound like one sentence. Later chunks prefer whole sentences.
     """
 
-    def __init__(self, first_soft_min: int = 28, soft_min: int = 90):
+    def __init__(self, first_soft_min: int = 12, soft_min: int = 90, first_words: int = 6):
         self.buf = ""
         self.count = 0
         self.first_soft_min = first_soft_min
         self.soft_min = soft_min
+        self.first_words = first_words
+
+    def _first_word_cut(self) -> int | None:
+        """Where to cut the first chunk when no punctuation came yet."""
+        parts = list(re.finditer(r"\S+", self.buf))
+        # the last word may still be growing: only count words followed by a space
+        done = [m for m in parts if m.end() < len(self.buf)]
+        if len(done) < self.first_words or len(self.buf.strip()) < 24:
+            return None
+        for k in range(len(done) - 1, 2, -1):  # volta até a 4ª palavra, nunca menos
+            if norm(done[k].group()) not in _DANGLING:
+                return done[k].end()
+        return None
 
     def feed(self, delta: str) -> list[str]:
         self.buf += delta
@@ -82,14 +106,15 @@ class SentenceSplitter:
                 cut = m.end()
             else:
                 limit = self.first_soft_min if self.count == 0 else self.soft_min
-                soft = None
+                cut = None
                 for sm in _SOFT_END.finditer(self.buf):
                     if sm.start() >= limit:
-                        soft = sm
+                        cut = sm.end()
                         break
-                if not soft:
+                if cut is None and self.count == 0:
+                    cut = self._first_word_cut()
+                if cut is None:
                     break
-                cut = soft.end()
             piece = self.buf[:cut].strip()
             self.buf = self.buf[cut:]
             if piece:

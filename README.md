@@ -32,6 +32,12 @@ uvicorn server:app --reload
 Abra http://localhost:8000 no Chrome e clique em **Ligar a Kora**.
 A página antiga continua em http://localhost:8000/classico.
 
+## Tamanho das respostas
+
+Curta por padrão, como a Alexa: a resposta primeiro, em 1 ou 2 frases (`KORA_MAX_TOKENS`).
+Quando você pede para explicar, passo a passo, receita ou "fala mais", ela responde mais longo
+(`KORA_MAX_TOKENS_LONG`), com os passos em ordem. A regra está em `kora/router.py` (`wants_long`).
+
 ## Chaves
 
 | Variável | Para quê |
@@ -53,6 +59,8 @@ Com as duas chaves de voz, `KORA_TTS_PROVIDER=elevenlabs` ou `cartesia` escolhe 
 ```bash
 node tests/wake.test.js
 node tests/vad.test.js     # o Silero só roda se o onnxruntime-node estiver instalado
+python tests/test_resposta.py
+python tests/test_nuvem_mock.py
 ```
 
 ## Protocolo caixinha ↔ nuvem

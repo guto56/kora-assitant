@@ -48,12 +48,12 @@ async def warm() -> None:
         pass
 
 
-def _body(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+def _body(messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int | None = None) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": config.OPENROUTER_MODEL,
         "messages": messages,
         "stream": True,
-        "max_tokens": config.LLM_MAX_TOKENS,
+        "max_tokens": max_tokens or config.LLM_MAX_TOKENS,
         "temperature": 0.4,
         "provider": {"sort": "latency"},
         "usage": {"include": True},
@@ -68,12 +68,13 @@ def _body(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[s
     return body
 
 
-async def stream_chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> AsyncIterator[Delta]:
+async def stream_chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]],
+                      max_tokens: int | None = None) -> AsyncIterator[Delta]:
     """Yields text deltas as they arrive; the last item carries tool calls and usage."""
     headers = {"Authorization": f"Bearer {config.OPENROUTER_API_KEY}", "X-Title": "Kora"}
     t0 = time.perf_counter()
     for attempt in range(2):
-        body = _body(messages, tools)
+        body = _body(messages, tools, max_tokens)
         async with http.stream("POST", URL, headers=headers, json=body) as resp:
             if resp.status_code >= 400:
                 err = (await resp.aread()).decode(errors="replace")

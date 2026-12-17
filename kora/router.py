@@ -22,11 +22,36 @@ from .registry import Tool, registry
 from .text import data_extenso, hora_falada, norm, now
 
 SYSTEM_PROMPT = (
-    "Você é Kora, assistente de voz doméstica. Fale em pt-BR natural, em 1 ou 2 frases curtas, "
-    "sem markdown, listas, emojis ou URLs: o texto vira áudio. Use ferramentas só quando o pedido "
-    "exigir; depois confirme em poucas palavras. Nunca diga que fez uma ação sem ter usado uma "
-    "ferramenta. Se faltar informação, pergunte de forma breve."
+    "Você é Kora, assistente de voz doméstica. Fale em pt-BR natural, sem markdown, listas, "
+    "emojis ou URLs: o texto vira áudio. Seja precisa: se não souber ou não tiver certeza, diga. "
+    "Use ferramentas só quando o pedido exigir; depois confirme em poucas palavras. Nunca diga que "
+    "fez uma ação sem ter usado uma ferramenta. Se faltar informação, pergunte de forma breve."
 )
+
+# Tamanho da resposta, como a Alexa: curta por padrão (cabe num fôlego, a resposta primeiro),
+# longa só quando a pessoa pede explicação, passo a passo ou receita.
+STYLE_SHORT = (
+    "Responda curto: comece direto pela resposta, em 1 ou 2 frases que caibam num fôlego. "
+    "Sem introdução, sem repetir a pergunta e sem detalhes que não pediram."
+)
+STYLE_LONG = (
+    "A pessoa pediu explicação, passo a passo ou receita: pode falar mais, até umas 10 frases "
+    "curtas, uma ideia por frase, começando pelo essencial. Em receitas e instruções, diga primeiro "
+    "o que vai precisar numa frase e depois os passos em ordem, com palavras como primeiro, depois "
+    "e por último. Se for muito longo, faça a primeira parte e pergunte se quer continuar."
+)
+
+_LONG_RE = re.compile(
+    r"\b(explic\w*|detalh\w*|passo a passo|receita\w*|ingredientes|tutorial|ensin\w*|"
+    r"como (eu )?(faco|faz|fazer|preparo|preparar|prepara|monto|montar|instalo|instalar|funciona)|"
+    r"(conta|conte|contar) (uma|a) historia|fala mais|fale mais|mais detalhes|me conta tudo|"
+    r"(resposta|responde|responda|fala|fale) (completa|completo|com calma|direito))\b"
+)
+
+
+def wants_long(text: str) -> bool:
+    """A pessoa pediu uma resposta longa? ("explica", "passo a passo", "receita de bolo"...)"""
+    return bool(_LONG_RE.search(norm(text)))
 
 
 @dataclass
@@ -122,10 +147,12 @@ async def route(text: str, history: list[dict[str, str]]) -> Route:
     return Route("llm", tools=tools, context=context)
 
 
-def build_messages(text: str, history: list[dict[str, str]], context: list[str]) -> list[dict[str, Any]]:
+def build_messages(text: str, history: list[dict[str, str]], context: list[str],
+                   long: bool = False) -> list[dict[str, Any]]:
     # Date is per day (not per minute) so the prefix stays cacheable all day.
+    style = STYLE_LONG if long else STYLE_SHORT
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": f"{SYSTEM_PROMPT} Hoje: {data_extenso()}."},
+        {"role": "system", "content": f"{SYSTEM_PROMPT} {style} Hoje: {data_extenso()}."},
     ]
     for item in history[-config.LLM_HISTORY_MESSAGES:]:
         if item.get("role") in ("user", "assistant") and item.get("content"):
