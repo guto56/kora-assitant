@@ -127,6 +127,23 @@
         <option value="cloud">Nuvem do navegador (padrão)</option>
         <option value="local">No dispositivo, se disponível</option>
       </select>
+      <label for="wakeSensitivity">Sensibilidade do “Kora”</label>
+      <select id="wakeSensitivity">
+        <option value="baixa">Baixa (menos ativações por engano)</option>
+        <option value="media">Média (padrão)</option>
+        <option value="alta">Alta (ambiente barulhento)</option>
+      </select>
+      <label for="wakeSound">Som ao ouvir “Kora”</label>
+      <select id="wakeSound">
+        <option value="on">Ligado</option>
+        <option value="off">Desligado</option>
+      </select>
+      <label for="followUp">Continuar ouvindo</label>
+      <select id="followUp">
+        <option value="question">Só quando a Kora pergunta (padrão)</option>
+        <option value="always">Sempre, por 6 s após a resposta</option>
+        <option value="off">Nunca</option>
+      </select>
       <label for="earlySend">Envio antecipado</label>
       <select id="earlySend">
         <option value="700">Ligado (700 ms após parar de falar)</option>
@@ -144,6 +161,7 @@
 
 <audio id="player" preload="auto"></audio>
 
+<script src="/static/wake.js"></script>
 <script>
 "use strict";
 /* ================================================================
@@ -159,24 +177,28 @@ const els = {
   mute: $("btnMute"), stop: $("btnStop"), volume: $("volume"), form: $("form"), input: $("input"),
   player: $("player"), unlock: $("unlock"), orb: $("orb"),
   ttsMode: $("ttsMode"), asrMode: $("asrMode"), earlySend: $("earlySend"),
+  wakeSensitivity: $("wakeSensitivity"), wakeSound: $("wakeSound"), followUp: $("followUp"),
 };
 
 const SETTINGS_KEY = "kora.settings";
 const settings = Object.assign(
-  { volume: 1, muted: false, ttsMode: "auto", asrMode: "cloud", earlySend: "700" },
+  { volume: 1, muted: false, ttsMode: "auto", asrMode: "cloud", earlySend: "700",
+    wakeSensitivity: "media", wakeSound: "on", followUp: "question" },
   JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")
 );
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 
-const WAKE_WORDS = new Set(["kora", "cora", "korah", "korra", "quora", "gora", "cola", "kola", "cara", "karol", "nora", "coura"]);
-const ARM_MS = 6000;        // "Kora" alone: wait this long for the command
-const FOLLOW_UP_MS = 6000;  // after a question from Kora, answer without the wake word
+const ARM_MS = 6000;           // "Kora" alone: wait this long for the command
+const FOLLOW_UP_MS = 6000;     // after Kora answers, reply without the wake word (see "Continuar ouvindo")
+const SECOND_CHANCE_MS = 4000; // after a near miss, the next "Kora" is accepted more easily (Siri)
 
 const S = {
   muted: settings.muted,
   turn: null,               // in-flight request
   armedUntil: 0,
   followUpUntil: 0,
+  secondChanceUntil: 0,
+  wakeKeys: new Set(),      // utterances that already played the wake sound
   speechEndAt: 0,           // when the user's command was captured (latency start)
   lastReply: "",
   ducked: false,
@@ -284,7 +306,11 @@ const Voice = {
       if (this.onStart) { this.onStart(); this.onStart = null; }
     } else {
       // Kora asked something: accept the answer without the wake word.
-      if (/\?\s*$/.test(S.lastReply)) S.followUpUntil = Date.now() + FOLLOW_UP_MS;
+      // Alexa "follow-up mode": keep listening for a reply without the wake word.
+      const asked = /\?\s*$/.test(S.lastReply);
+      if (settings.followUp === "always" || (settings.followUp === "question" && asked)) {
+        S.followUpUntil = Date.now() + FOLLOW_UP_MS;
+      }
       restoreVolume();
     }
     refreshIdleState();
@@ -504,21 +530,23 @@ async function detectLocalRecognition() {
 }
 
 /* ---------------------------------------------------------------- speech → commands */
-function parseWake(text) {
-  const words = text.trim().split(/\s+/);
-  for (let i = 0; i < Math.min(words.length, 3); i++) {   // wake word must open the phrase
-    if (WAKE_WORDS.has(norm(words[i]))) {
-      const cmd = words.slice(i + 1).join(" ").replace(/^[\s,.:;!?-]+/, "").trim();
-      return { wake: true, cmd };
-    }
-  }
-  return { wake: false, cmd: "" };
+function parseWake(text, confidence) {
+  return KoraWake.detect(text, {
+    sensitivity: settings.wakeSensitivity,
+    secondChance: Date.now() < S.secondChanceUntil,
+    confidence,
+  });
+}
+
+function currentReply() {
+  return S.turn && S.turn.sentences.length ? S.turn.sentences.join(" ") : S.lastReply;
 }
 
 function looksLikeEcho(text) {
   // Mic picked up Kora's own voice (no headphones). Ignore if most words are from her reply.
-  if (!S.lastReply) return false;
-  const reply = new Set(norm(S.lastReply).split(" "));
+  const said = currentReply();
+  if (!said) return false;
+  const reply = new Set(norm(said).split(" "));
   const words = norm(text).split(" ").filter((w) => w.length > 2);
   if (!words.length) return false;
   return words.filter((w) => reply.has(w)).length / words.length >= 0.6;
@@ -534,12 +562,20 @@ function onSpeechResult(ev, session) {
     const text = (res[0].transcript || "").trim();
     if (!text) continue;
     const key = session + ":" + i;
-    const w = parseWake(text);
+    let w = parseWake(text, res.isFinal ? res[0].confidence : undefined);
+    // Kora's own voice saying "Kora" (speakers, no headphones) must not wake her.
+    if (w.wake && Voice.speaking && KoraWake.mentionsWake(currentReply()) && looksLikeEcho(text)) {
+      w = { wake: false, near: false, cmd: "" };
+    }
+    if (w.near && res.isFinal) {
+      S.secondChanceUntil = Date.now() + SECOND_CHANCE_MS;
+      log(`Quase ouvi “Kora” (${w.word}, ${w.score}). Fale de novo e eu acordo.`);
+    }
     const openWindow = Date.now() < S.armedUntil || (Date.now() < S.followUpUntil && !Voice.speaking);
 
     if (!res.isFinal) {
       els.live.textContent = text;
-      if (w.wake) onWakeHeard();
+      if (w.wake) onWakeHeard(key, w);
       const cmd = w.wake ? w.cmd : (openWindow ? text : "");
       scheduleEarly(key, cmd);
       continue;
@@ -552,6 +588,8 @@ function onSpeechResult(ev, session) {
 
     let cmd = "";
     if (w.wake) {
+      onWakeHeard(key, w);
+      S.secondChanceUntil = 0;
       if (!w.cmd) { arm(); continue; }
       cmd = w.cmd;
     } else if (openWindow && !looksLikeEcho(text)) {
@@ -584,8 +622,16 @@ function scheduleEarly(key, cmd) {
   early.set(key, entry);
 }
 
-function onWakeHeard() {
+function onWakeHeard(key, w) {
   duckVolume();  // Alexa-style: lower her voice as soon as she hears her name
+  if (key && !S.wakeKeys.has(key)) {
+    // One sound and one visual cue per utterance, as soon as the name is heard.
+    S.wakeKeys.add(key);
+    if (S.wakeKeys.size > 50) S.wakeKeys = new Set([...S.wakeKeys].slice(-20));
+    if (settings.wakeSound === "on") earcon(880);
+    if (!S.turn) setState("armed", "Ouvindo…");
+    log(`Ouvi “Kora” (${w.word}, ${w.score})`);
+  }
   if (Date.now() - lastInterimWarm > 15000) {
     lastInterimWarm = Date.now();
     fetch("/api/warm", { method: "POST" }).catch(() => {});
@@ -593,11 +639,17 @@ function onWakeHeard() {
 }
 
 function arm() {
-  S.armedUntil = Date.now() + ARM_MS;
+  const until = Date.now() + ARM_MS;
+  S.armedUntil = until;
   duckVolume();
-  earcon(880);
   refreshIdleState();
-  setTimeout(() => { if (Date.now() >= S.armedUntil) { restoreVolume(); refreshIdleState(); } }, ARM_MS + 50);
+  setTimeout(() => {
+    if (S.armedUntil !== until) return;          // a command came in meanwhile
+    S.armedUntil = 0;
+    if (settings.wakeSound === "on") earcon(440, 120);  // lower tone: "stopped listening"
+    restoreVolume();
+    refreshIdleState();
+  }, ARM_MS + 50);
 }
 
 /* client-side intents: no server round trip */
@@ -742,7 +794,7 @@ els.volume.oninput = () => setVolume(parseFloat(els.volume.value));
 els.form.onsubmit = (e) => { e.preventDefault(); S.speechEndAt = performance.now(); dispatch(els.input.value); els.input.value = ""; };
 els.unlock.onclick = unlockAudio;
 
-for (const key of ["ttsMode", "asrMode", "earlySend"]) {
+for (const key of ["ttsMode", "asrMode", "earlySend", "wakeSensitivity", "wakeSound", "followUp"]) {
   els[key].value = settings[key];
   els[key].onchange = () => {
     settings[key] = els[key].value; saveSettings();
