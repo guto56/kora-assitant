@@ -38,6 +38,8 @@ ON_RE = re.compile(r"^(?:pode )?(liga|ligar|ligue|acende|acender|acenda|ativa|at
 OFF_RE = re.compile(r"^(?:pode )?(desliga|desligar|desligue|apaga|apagar|apague|desativa|desativar|desative|fecha|fechar|feche|destranca|destrancar)\b(.*)")
 TOGGLE_RE = re.compile(r"^(?:pode )?(alterna|alternar|inverte)\b(.*)")
 QUERY_RE = re.compile(r"(esta|ta|estao|tao|ficou)\s+(ligad|desligad|acesa|aceso|apagad|abert|fechad|trancad)|^(qual|quanto|como)\b.*\b(temperatura|umidade|estado|graus)")
+QUERY_WORDS = {"esta", "ta", "estao", "tao", "ficou", "qual", "quanto", "quantos", "como", "e", "o", "estado"}
+QUERY_PREFIXES = ("ligad", "desligad", "aces", "apagad", "abert", "fechad", "trancad")
 PERCENT_RE = re.compile(r"\b(?:em|para|pra|a|no)?\s*(\d{1,3})\s*(?:%|por cento)")
 
 VERB_DOMAIN_SERVICE = {
@@ -50,6 +52,29 @@ VERB_DOMAIN_SERVICE = {
 STATE_PT = {"on": "ligado", "off": "desligado", "open": "aberto", "closed": "fechado",
             "locked": "trancado", "unlocked": "destrancado", "unavailable": "indisponível",
             "home": "em casa", "not_home": "fora de casa", "playing": "tocando", "paused": "pausado"}
+
+# Confirmations in the masculine; _gender() turns them feminine when the name asks for it.
+VERBS = {
+    "default": {"on": "ligado", "off": "desligado", "toggle": "alternado"},
+    "light": {"on": "aceso", "off": "apagado", "toggle": "alternado"},
+    "cover": {"on": "aberto", "off": "fechado", "toggle": "alternado"},
+    "lock": {"on": "trancado", "off": "destrancado", "toggle": "alternado"},
+    "scene": {"on": "ativado", "off": "desativado", "toggle": "alternado"},
+    "script": {"on": "ativado", "off": "desativado", "toggle": "alternado"},
+    "vacuum": {"on": "ligado", "off": "voltando pra base", "toggle": "alternado"},
+}
+_FEMININE = {"luz", "tv", "tomada", "lampada", "televisao", "fechadura", "cortina", "persiana", "cena",
+             "geladeira", "cafeteira", "maquina", "porta", "janela", "fita", "garagem", "rotina", "automacao"}
+
+
+def _gender(word: str, name: str) -> str:
+    """'Cafeteira desligado' -> 'Cafeteira desligada'. Simple heuristic on the first word of the name."""
+    first = (norm(name).split() or [""])[0]
+    feminine = first in _FEMININE or (first.endswith("a") and first not in {"dia", "sistema", "clima", "programa"}) \
+        or first.endswith(("cao", "dade"))
+    if feminine and word.endswith("ado") or feminine and word in ("aceso", "aberto"):
+        return word[:-1] + "a"
+    return word
 
 
 @dataclass
@@ -107,7 +132,7 @@ class HomeAssistant:
     def rank(self, phrase: str, domains: set[str] | None = None) -> list[tuple[float, Entity]]:
         words = tokens(phrase)
         hint = next((DOMAIN_HINTS[w] for w in words if w in DOMAIN_HINTS), None)
-        content = [w for w in words if w not in DOMAIN_HINTS]
+        content = [w for w in words if w not in DOMAIN_HINTS] or words  # "abre o portão": the hint IS the name
         ranked = []
         for e in self.entities.values():
             if domains and e.domain not in domains:
@@ -191,22 +216,18 @@ class HomeAssistant:
                 return f"Não consegui: {res}."
             if "brightness_pct" in data:
                 return f"{ent.name} em {data['brightness_pct']} por cento."
-            verb = {"on": "ligado", "off": "desligado", "toggle": "alternado"}[action]
-            if ent.domain == "light":
-                verb = {"on": "acesa", "off": "apagada", "toggle": "alternada"}[action]
-            elif ent.domain == "cover":
-                verb = {"on": "aberta", "off": "fechada", "toggle": "alternada"}[action]
-            elif ent.domain in ("scene", "script"):
-                return f"{ent.name} ativado."
-            return f"{ent.name} {verb}."
+            words = VERBS.get(ent.domain, VERBS["default"])
+            return f"{ent.name} {_gender(words[action], ent.name)}."
 
         if QUERY_RE.search(t):
-            ent = self.confident(t, READABLE)
+            # Drop the question words so only the device name is matched ("a cafeteira está ligada?").
+            target = " ".join(w for w in t.split() if w not in QUERY_WORDS and not w.startswith(QUERY_PREFIXES))
+            ent = self.confident(target, READABLE)
             if not ent:
                 return None
             state = await self.get_state(ent.entity_id)
             value, _, unit = state.partition(" ")
-            spoken = STATE_PT.get(value, value)
+            spoken = _gender(STATE_PT.get(value, value), ent.name)
             if unit:
                 unit = {"°C": "graus", "%": "por cento"}.get(unit, unit)
             return f"{ent.name}: {spoken}{(' ' + unit) if unit else ''}."

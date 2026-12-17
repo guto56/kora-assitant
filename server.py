@@ -28,7 +28,7 @@ from kora import config, llm, router, tts
 from kora.integrations import homeassistant, mcp_bridge, webhooks
 from kora.integrations.homeassistant import ha
 from kora.registry import registry
-from kora.text import SentenceSplitter, clean_for_speech
+from kora.text import SentenceSplitter, clean_for_speech, strip_wake
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("kora")
@@ -256,6 +256,8 @@ async def favicon():
 
 @app.post("/api/kora")
 async def kora_command(req: CommandRequest):
+    # "Kora, acende a luz" digitado no campo de texto: tira o nome antes de rotear.
+    req.text = strip_wake(req.text) or req.text
     return StreamingResponse(ndjson(req), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
