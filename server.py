@@ -22,6 +22,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Literal
@@ -35,7 +36,7 @@ from kora import config, llm, router, stt, tts
 from kora.integrations import homeassistant, mcp_bridge, webhooks
 from kora.integrations.homeassistant import ha
 from kora.registry import registry
-from kora.text import SentenceSplitter, clean_for_speech, strip_wake
+from kora.text import SentenceSplitter, clean_for_speech, strip_wake, wake_at_start
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("kora")
@@ -80,6 +81,9 @@ class VoiceRequest(BaseModel):
     history: list[dict[str, str]] = []
     tts: Literal["server", "browser"] = "server"
     audio_format: Literal["mp3", "pcm"] = "pcm"
+    # True quando quem acordou foi o modelo de wake word: a transcrição precisa
+    # começar com "Kora", senão foi falso disparo e a caixinha fica quieta.
+    wake_check: bool = False
 
 
 # ---------------------------------------------------------------- TTS pump
@@ -235,7 +239,8 @@ async def hear(wav: bytes, hint: str, emit, timings: dict[str, float]) -> str:
     return text
 
 
-async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint: str = "") -> None:
+async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint: str = "",
+                      wake_check: bool = False) -> None:
     t0 = time.perf_counter()
     timings: dict[str, float] = {}
     sentences: asyncio.Queue | None = asyncio.Queue() if req.tts == "server" else None
@@ -256,6 +261,8 @@ async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint:
     try:
         if wav is not None:
             heard = await hear(wav, hint, emit, timings)
+            if wake_check and not wake_at_start(heard):
+                raise _NoWake(heard)
             # "Kora, acende a luz" -> "acende a luz"; só "Kora" -> pede de novo
             req.text = strip_wake(heard)
             if not req.text:
@@ -276,6 +283,10 @@ async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint:
         raise
     except _Empty:
         say(FALLBACK_EMPTY)
+    except _NoWake as nw:
+        # Segunda checagem: o modelo achou que ouviu "Kora", mas a transcrição não começa com o nome.
+        route_kind = "sem_kora"
+        emit({"t": "nowake", "d": str(nw)})
     except Exception as exc:
         log.exception("turn failed")
         emit({"t": "error", "d": str(exc.detail if isinstance(exc, HTTPException) else exc)[:300]})
@@ -294,9 +305,14 @@ class _Empty(Exception):
     """A transcrição veio vazia (silêncio, ruído ou só "Kora")."""
 
 
-async def ndjson(req: CommandRequest, wav: bytes | None = None, hint: str = "") -> AsyncIterator[str]:
+class _NoWake(Exception):
+    """O modelo acordou, mas a fala transcrita não começa com "Kora"."""
+
+
+async def ndjson(req: CommandRequest, wav: bytes | None = None, hint: str = "",
+                 wake_check: bool = False) -> AsyncIterator[str]:
     out: asyncio.Queue = asyncio.Queue()
-    task = asyncio.create_task(orchestrate(req, out.put_nowait, wav, hint))
+    task = asyncio.create_task(orchestrate(req, out.put_nowait, wav, hint, wake_check))
     task.add_done_callback(lambda _t: out.put_nowait(None))
     try:
         while (ev := await out.get()) is not None:
@@ -348,8 +364,48 @@ async def kora_voice(req: VoiceRequest):
         cmd.text = strip_wake(cmd.text) or cmd.text
         return StreamingResponse(ndjson(cmd), media_type="application/x-ndjson",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
-    return StreamingResponse(ndjson(cmd, wav, req.hint), media_type="application/x-ndjson",
+    return StreamingResponse(ndjson(cmd, wav, req.hint, req.wake_check), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+# ---------------------------------------------------------------- gravações para o treino da wake word
+GRAVACOES = config.BASE_DIR / "wakeword" / "dados" / "gravacoes"
+
+
+class GravacaoRequest(BaseModel):
+    pessoa: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")
+    tipo: Literal["kora", "outras"]
+    audio: str = Field(min_length=100, max_length=400_000)  # WAV 16 kHz mono, até ~10 s
+
+
+@app.get("/gravar")
+async def gravar_page():
+    """Página para você e a família gravarem "Kora" e frases comuns (melhora o modelo)."""
+    return FileResponse(config.BASE_DIR / "static" / "gravar.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/gravar")
+async def gravar_count(pessoa: str = ""):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", pessoa):
+        return {"kora": 0, "outras": 0}
+    base = GRAVACOES / pessoa
+    return {t: len(list((base / t).glob("*.wav"))) for t in ("kora", "outras")}
+
+
+@app.post("/api/gravar")
+async def gravar_save(req: GravacaoRequest):
+    try:
+        wav = base64.b64decode(req.audio, validate=True)
+        seconds = stt.check_wav(wav)
+    except (ValueError, stt.STTError) as exc:
+        raise HTTPException(400, f"áudio inválido: {exc}") from None
+    if not 0.3 <= seconds <= 10:
+        raise HTTPException(400, "gravação curta ou longa demais")
+    pasta = GRAVACOES / req.pessoa / req.tipo
+    pasta.mkdir(parents=True, exist_ok=True)
+    nome = pasta / f"{time.strftime('%Y%m%d-%H%M%S')}-{int(time.perf_counter() * 1000) % 1000:03d}.wav"
+    nome.write_bytes(wav)
+    return {"ok": True, "total": len(list(pasta.glob("*.wav")))}
 
 
 @app.post("/api/warm")

@@ -1,0 +1,9 @@
+melspectrogram.onnx e embedding_model.onnx vêm do pacote openwakeword 0.4.0 (pip, pasta
+openwakeword/resources/models), https://github.com/dscripka/openWakeWord, licença Apache-2.0.
+O embedding_model.onnx é a conversão para ONNX do modelo "speech_embedding" do Google
+(https://www.kaggle.com/models/google/speech-embedding), também Apache-2.0.
+
+kora.onnx é treinado neste repositório (wakeword/kora_ww.py) só com vozes sintéticas
+(espeak-ng e MBROLA) e, se você usar, gravações suas. Veja wakeword/README.md sobre as vozes MBROLA.
+
+Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
