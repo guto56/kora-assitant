@@ -19,6 +19,16 @@
   const MEL_WIN = 76;     // quadros de mel por embedding
   const N_EMB = 16;       // embeddings que o classificador vê
 
+  /* Economia de CPU no silêncio. O embedding é ~70% do custo e, com a sala quieta, não muda
+     nada. Depois de ~1 s de silêncio (a janela inteira de mel quieta), ele deixa de ser
+     calculado: entra no lugar uma cópia do último, marcada como "provisória". O mel continua
+     sendo calculado a cada pedaço e fica guardado o bastante para refazer as 16 janelas; no
+     primeiro som, os provisórios são recalculados de verdade antes da nota. Assim, com som
+     por perto, as notas são exatamente as mesmas de sempre e o "Kora" depois do silêncio não se
+     perde (tests/wakeword.test.js confere). Com os 16 iguais, nem o classificador roda. */
+  const QUIET_RMS = 0.004;  // ~ -48 dBFS: abaixo disso o pedaço de 80 ms é silêncio
+  const QUIET_CHUNKS = 12;  // pedaços quietos seguidos para a janela inteira ser silêncio
+
   /* Limiar por sensibilidade e quantos pedaços de 80 ms seguidos precisam passar dele.
      Vem da avaliação do treino (static/device/models/kora.avaliacao.json), em vozes
      sintéticas que o modelo nunca ouviu e 1 h de fala sem "Kora" cheia de palavras parecidas:
@@ -57,6 +67,7 @@
     }
     constructor(ort, mel, emb, cls) {
       this.ort = ort;
+      this.gate = true;                     // false: calcula tudo sempre (para comparar)
       this.sMel = mel; this.sEmb = emb; this.sCls = cls;
       this.name = "modelo “Kora” (openWakeWord)";
       this.reset();
@@ -66,8 +77,23 @@
       this.prev = new Float32Array(CONTEXT);
       this.mel = [];                        // últimos quadros de mel (Float32Array(32) cada)
       this.emb = [];                        // últimos embeddings (Float32Array(96) cada)
+      this.melEnd = 0;                      // quadros de mel calculados desde o reset
+      this.embEnd = [];                     // melEnd de quando cada embedding foi feito
+      this.embProv = [];                    // true: cópia provisória (silêncio), recalcular se vier som
       this.score = 0;
       this.run = 0;                         // pedaços seguidos acima do limiar
+      this.quiet = 0;                       // pedaços quietos seguidos
+      this.same = 0;                        // embeddings provisórios seguidos
+      this.saved = 0;                       // embeddings que nunca precisaram ser calculados (para medir)
+    }
+
+    async embed(end) {
+      // janela de 76 quadros de mel que termina no quadro `end` (contado desde o reset)
+      const first = this.mel.length - (this.melEnd - end) - MEL_WIN;
+      const win = new Float32Array(MEL_WIN * 32);
+      for (let i = 0; i < MEL_WIN; i++) win.set(this.mel[first + i], i * 32);
+      const e = await this.sEmb.run({ input_1: new this.ort.Tensor("float32", win, [1, MEL_WIN, 32, 1]) });
+      return Float32Array.from(e[this.sEmb.outputNames[0]].data);
     }
 
     /* frame: Float32Array em -1..1 a 16 kHz, de qualquer tamanho. Devolve as notas
@@ -87,6 +113,9 @@
 
     async step(chunk) {
       const ort = this.ort;
+      let ss = 0;
+      for (let i = 0; i < CHUNK; i++) ss += chunk[i] * chunk[i];
+      this.quiet = ss < QUIET_RMS * QUIET_RMS * CHUNK ? this.quiet + 1 : 0;
       const x = new Float32Array(CONTEXT + CHUNK);
       x.set(this.prev, 0);
       x.set(chunk, CONTEXT);
@@ -98,16 +127,37 @@
         const q = new Float32Array(32);
         for (let b = 0; b < 32; b++) q[b] = mel[f + b] / 10 + 2;
         this.mel.push(q);
+        this.melEnd++;
       }
-      if (this.mel.length > MEL_WIN) this.mel.splice(0, this.mel.length - MEL_WIN);
-      if (this.mel.length < MEL_WIN) return (this.score = 0);
+      // guarda mel para refazer as 16 janelas (76 + 15 pedaços de 8 quadros)
+      const keep = MEL_WIN + (N_EMB - 1) * 8 + 8;
+      if (this.mel.length > keep) this.mel.splice(0, this.mel.length - keep);
+      if (this.melEnd < MEL_WIN) return (this.score = 0);
 
-      const win = new Float32Array(MEL_WIN * 32);
-      this.mel.forEach((q, i) => win.set(q, i * 32));
-      const e = await this.sEmb.run({ input_1: new ort.Tensor("float32", win, [1, MEL_WIN, 32, 1]) });
-      this.emb.push(Float32Array.from(e[this.sEmb.outputNames[0]].data));
-      if (this.emb.length > N_EMB) this.emb.shift();
+      const prov = this.gate && this.quiet >= QUIET_CHUNKS && this.emb.length >= N_EMB;
+      if (prov) {
+        this.emb.push(this.emb[this.emb.length - 1]);   // silêncio: cópia do anterior (nunca é alterado)
+        this.embProv.push(true);
+        this.same++;
+      } else {
+        // veio som: refaz de verdade os provisórios que ainda estão na janela do classificador
+        for (let j = 0; j < this.emb.length; j++) {
+          if (this.embProv[j]) {
+            this.emb[j] = await this.embed(this.embEnd[j]);
+            this.embProv[j] = false;
+          }
+        }
+        this.emb.push(await this.embed(this.melEnd));
+        this.embProv.push(false);
+        this.same = 0;
+      }
+      this.embEnd.push(this.melEnd);
+      if (this.emb.length > N_EMB) {
+        if (this.embProv[0]) this.saved++;
+        this.emb.shift(); this.embEnd.shift(); this.embProv.shift();
+      }
       if (this.emb.length < N_EMB) return (this.score = 0);
+      if (prov && this.same >= N_EMB) return this.score;   // os 16 iguais: a mesma nota de antes
 
       const feats = new Float32Array(N_EMB * 96);
       this.emb.forEach((v, i) => feats.set(v, i * 96));
