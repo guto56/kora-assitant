@@ -100,11 +100,15 @@ Você não precisa gravar nada: a caixinha aprende com o dia a dia.
 
 1. **Cada disparo vira exemplo.** Quando o modelo acorda, o áudio já vai para a nuvem e é transcrito.
    O servidor guarda o trecho com um rótulo automático (`kora/aprender.py`):
-   - `kora`: a transcrição começa com "Kora" (ou "Cora", "Corra"…), ou o Chrome também ouviu "Kora";
+   - `kora`: a transcrição começa com "Kora" (ou "Cora", "Corra"…), ou o Chrome também ouviu "Kora",
+     ou a nota tinha folga e você continuou a conversa logo depois (um pedido sem "Kora" em até 45 s);
    - `provavel`: começa com "Agora?", "Cara,"… com pausa e o modelo deu 80% ou mais (a nuvem costuma
      escrever o "Kora" assim). Entra no treino com meio peso e nunca no teste;
-   - `nao`: nada parecido com "Kora" nas primeiras palavras (falso disparo);
-   - `duvida`: o resto ("agora não", transcrição vazia, "Kora" no meio da frase). **Dúvida nunca vira
+   - `nao`: só o que a checagem barrou de verdade: nota perto do limiar (menos de limiar + 0,03) e nada
+     parecido com "Kora" nas primeiras palavras (falso disparo);
+   - `duvida`: o resto ("agora não", transcrição vazia, "Kora" no meio da frase, ou nota com folga e o
+     texto sem "Kora", em que a Kora respondeu). Trechos antigos de `nao` com nota alta viram `duvida`
+     sozinhos quando o servidor sobe. **Dúvida nunca vira
      exemplo de "não é Kora"**: só a fala depois do disparo é usada como fala comum.
 2. **O Chrome é o professor.** Com "Chrome conferindo" ligado, o reconhecimento do Chrome fica ouvindo junto.
    Quando ele ouve "Kora" no começo de uma frase e o modelo não acordou (e a Kora não estava falando),
@@ -112,7 +116,8 @@ Você não precisa gravar nada: a caixinha aprende com o dia a dia.
 3. **Retreino de madrugada, no próprio Mac.** O servidor que o `./kora.sh` sobe roda
    `python wakeword/aprender.py treinar` uma vez por dia, a partir das 3 h (`KORA_APRENDER_HORA`), com a
    caixinha parada há 10 minutos e com trechos novos. Se o Mac estava dormindo, roda na primeira vez que
-   estiver ligado e parado depois disso. Leva menos de um minuto e roda com prioridade baixa.
+   estiver ligado e parado depois disso. Roda com prioridade baixa; a primeira vez demora mais (calcula
+   os embeddings de todos os trechos), depois só os trechos novos pesam.
    - 1 em cada 4 trechos (sempre os mesmos) fica separado para o teste e nunca é treinado.
    - Parte do modelo em uso e ajusta só a última parte (o `kora.onnx`), presa perto do modelo atual,
      com 3 versões de cada trecho (normal, baixo com ruído, alto com chiado).

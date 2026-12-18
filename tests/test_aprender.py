@@ -51,17 +51,25 @@ def unidade() -> None:
         ("Kora, que horas são?", 0.75, None, "kora"),
         ("ei Kora toca música", 0.9, None, "kora"),
         ("Cora acende a luz", 0.8, None, "kora"),
-        ("a gente vai no mercado amanhã", 0.8, None, "nao"),
+        ("a gente vai no mercado amanhã", 0.71, None, "nao"),   # nota perto do limiar: a checagem barrou
+        ("a gente vai no mercado amanhã", 0.8, None, "duvida"),  # nota com folga: a Kora respondeu, nunca negativo
+        ("Me lembra daqui a 10 segundos de lavar a louça.", 0.84, None, "duvida"),   # o caso do log de 18/12
+        ("Me lembra daqui a 10 segundos de lavar a louça.", 0.84, 0.9, "nao"),       # limiar 0,9: nota perto/abaixo
+        ("toca música", 0.55, None, "nao"),
+        ("toca música", 0.55, 0.5, "duvida"),                  # sensibilidade alta (limiar 0,5): 0,55 tem folga
+        ("Coral, timer de 10 segundos", 0.71, None, "duvida"),  # a checagem aceita "Coral,": não é negativo
         ("toca música", 0.72, None, "nao"),
         ("que horas são Kora", 0.8, None, "duvida"),         # Kora no fim: não é negativo
         ("", 0.9, None, "duvida"),
         ("", 0.9, True, "kora"),                             # o Chrome ouviu "Kora": acerto mesmo sem transcrição
         ("Cara, que dia é hoje?", 0.6, True, "kora"),
-        ("toca música", 0.8, False, "nao"),                  # o Chrome não ouvir não muda nada
+        ("toca música", 0.71, False, "nao"),                 # o Chrome não ouvir não muda nada
     ]
-    for texto, nota, chrome, esperado in casos:
-        r, motivo = aprender.rotular(texto, nota, chrome)
-        ok(r == esperado, f"rótulo {texto!r} nota={nota} chrome={chrome} -> {r} ({motivo})")
+    for texto, nota, extra, esperado in casos:
+        chrome = extra if isinstance(extra, bool) or extra is None else None
+        limiar = extra if isinstance(extra, float) else None
+        r, motivo = aprender.rotular(texto, nota, chrome, limiar)
+        ok(r == esperado, f"rótulo {texto!r} nota={nota} {extra=} -> {r} ({motivo})")
 
     # ---- guardar, contar, limpar, apagar
     ok(aprender.DADOS == Path(os.environ["KORA_DADOS_APRENDER"]), "usa a pasta temporária do teste")
@@ -103,6 +111,36 @@ def unidade() -> None:
        "voltar ao original muda a versão (a caixinha baixa de novo)")
 
     ok(aprender.apagar_tudo() == 3 and aprender.exemplos() == [], "apagar tudo")
+
+    # ---- nota alta sem "Kora" no texto: dúvida, e vira acerto se a conversa continuar
+    louca = "Me lembra daqui a 10 segundos de lavar a louça."
+    m = aprender.registrar_disparo(wav_bytes(2.0), louca, 0.84, 2.0, None, 0.7)
+    ok(m and m["rotulo"] == "duvida" and m["limiar"] == 0.7, f"nota alta sem Kora no texto guardada como dúvida ({m and m['rotulo']})")
+    ok(aprender.conversa_seguiu("") is None, "fala vazia depois não conta como conversa")
+    m = aprender.registrar_disparo(wav_bytes(2.0), louca, 0.84, 2.0, None, 0.7)
+    s2 = aprender.conversa_seguiu("e depois me avisa de novo")
+    ok(s2 and s2["rotulo"] == "kora" and s2["seguiu"], "a conversa continuou: o disparo vira acerto")
+    ok(next(e for e in aprender.exemplos() if e["id"] == m["id"])["rotulo"] == "kora", "o rótulo novo ficou gravado")
+    ok(aprender.conversa_seguiu("mais uma coisa") is None, "só o disparo da vez sobe para acerto")
+    seguiu_s = aprender.SEGUIU_S
+    aprender.SEGUIU_S = -1
+    m = aprender.registrar_disparo(wav_bytes(2.0), louca, 0.84, 2.0, None, 0.7)
+    ok(aprender.conversa_seguiu("e depois?") is None and
+       next(e for e in aprender.exemplos() if e["id"] == m["id"])["rotulo"] == "duvida", "conversa muito depois não conta")
+    aprender.SEGUIU_S = seguiu_s
+    m = aprender.registrar_disparo(wav_bytes(2.0), "toca música", 0.71, 2.0, None, 0.7)
+    ok(m["rotulo"] == "nao" and aprender.conversa_seguiu("e agora?") is None, "disparo barrado não espera conversa")
+
+    # ---- trechos antigos: "não Kora" de nota alta vira dúvida
+    aprender.apagar_tudo()
+    a1 = aprender.salvar(wav_bytes(1.0), {"tipo": "disparo", "rotulo": "nao", "nota": 0.84, "texto": louca})
+    a2 = aprender.salvar(wav_bytes(1.0), {"tipo": "disparo", "rotulo": "nao", "nota": 0.71, "texto": "toca música"})
+    a3 = aprender.salvar(wav_bytes(1.0), {"tipo": "disparo", "rotulo": "nao", "nota": 0.55, "limiar": 0.5, "texto": "x"})
+    ok(aprender.remarcar_confiantes() == 2, "remarcou os dois de nota alta")
+    rot = {e["id"]: e["rotulo"] for e in aprender.exemplos()}
+    ok(rot == {a1: "duvida", a2: "nao", a3: "duvida"}, f"rótulos depois de remarcar: {rot}")
+    ok(aprender.remarcar_confiantes() == 0, "remarcar de novo não muda nada")
+    aprender.apagar_tudo()
     ok(config.APRENDER_DIAS == 30, "guarda 30 dias por padrão")
 
     # ---- decisão de trocar o modelo (wakeword/aprender.py)
@@ -196,6 +234,20 @@ def servidor() -> None:
         d = (await c.delete("/api/aprender")).json()
         ok(d["apagados"] == 4 and (await c.get("/api/aprender")).json()["trechos"] == 0, "apagar tudo pela caixinha")
         ok(not list(Path(os.environ["KORA_DADOS_APRENDER"]).glob("uso/*/*.wav")), "nenhum áudio sobrou no disco")
+
+        # nota com folga e sem "Kora" no texto (o caso do log): a Kora responde, guarda como dúvida,
+        # e a resposta seguinte sem "Kora" mostra que a conversa continuou: vira acerto
+        transcript["text"] = "Me lembra daqui a 10 segundos de lavar a louça."
+        r = await c.post("/api/kora/voz", json={**body, "wake_score": 0.84, "wake_threshold": 0.7})
+        ok('"nowake"' not in r.text, "nota alta: a Kora responde mesmo sem Kora no texto")
+        await asyncio.sleep(0.3)
+        ex = aprender.exemplos()
+        ok(len(ex) == 1 and ex[0]["rotulo"] == "duvida", f"guardado como dúvida, não negativo ({ex and ex[0]['rotulo']})")
+        transcript["text"] = "pode ser às oito"
+        await c.post("/api/kora/voz", json={**body, "wake_check": False})
+        await asyncio.sleep(0.3)
+        ex = aprender.exemplos()
+        ok(len(ex) == 1 and ex[0]["rotulo"] == "kora", f"a conversa continuou: virou acerto ({ex and ex[0]['rotulo']})")
 
     asyncio.run(run())
 

@@ -29,7 +29,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import config
-from .text import _WAKE_FILLERS, _edit_distance, _phonetic, norm, wake_word_score
+from .text import _WAKE_FILLERS, _edit_distance, _phonetic, norm, wake_at_start, wake_word_score
 
 log = logging.getLogger("kora.aprender")
 
@@ -49,6 +49,10 @@ ROTULOS = ("kora", "provavel", "perdido", "nao", "duvida")
 
 _ultima_atividade = 0.0
 _treinando: asyncio.Task | None = None
+# último disparo em que a nuvem confiou no modelo sem "Kora" no texto: (json, quando). Se a conversa
+# continuar logo depois, era mesmo "Kora" (conversa_seguiu).
+_pendente: tuple[Path, float] | None = None
+SEGUIU_S = 45.0
 
 
 def ligado() -> bool:
@@ -56,6 +60,15 @@ def ligado() -> bool:
 
 
 # ---------------------------------------------------------------- rótulo automático
+def confiante(nota: float | None, limiar: float | None) -> bool:
+    """Mesma regra da checagem do servidor: com a nota pelo menos `KORA_WAKE_MARGEM` acima do limiar
+    da sensibilidade, a nuvem confia no modelo e não procura "Kora" no texto."""
+    if nota is None:
+        return False
+    lim = limiar if limiar is not None else config.WAKE_LIMIAR_PADRAO
+    return round(float(nota), 3) >= round(lim + config.WAKE_MARGEM, 3)
+
+
 def _parecida(palavra: str) -> bool:
     """Soa parecido com "Kora" (agora, cara, hora, Cora, coro…): a transcrição costuma trocar."""
     p = _phonetic(palavra)
@@ -66,15 +79,18 @@ def _parecida(palavra: str) -> bool:
 _PARECIDAS = {"agora", "ora", "oras", "kara", "gora", "kola", "kura", "koura", "kore", "korra", "kora", "akora", "aora"}
 
 
-def rotular(texto: str, nota: float | None = None, chrome: bool | None = None) -> tuple[str, str]:
-    """Decide o que foi um disparo do modelo, pela transcrição da nuvem.
+def rotular(texto: str, nota: float | None = None, chrome: bool | None = None,
+            limiar: float | None = None) -> tuple[str, str]:
+    """Decide o que foi um disparo do modelo, pela transcrição da nuvem, com a mesma regra da checagem.
 
     kora      a frase começa com "Kora" (ou o Chrome também ouviu "Kora"): acerto certo
     provavel  começa com uma palavra parecida (agora, cara, hora…) seguida de pausa ou
               pontuação e o modelo estava confiante (80%+): quase sempre é "Kora" mal transcrito
-    nao       nada parecido com "Kora" nas primeiras palavras: falso disparo
-    duvida    todo o resto (transcrição vazia, parecida sem pausa, "Kora" só no meio…).
-              Dúvida nunca vira exemplo negativo.
+    nao       só o que a checagem barrou de verdade: nota perto do limiar e nada parecido com
+              "Kora" no começo do texto
+    duvida    todo o resto (transcrição vazia, parecida sem pausa, "Kora" só no meio, ou nota alta
+              com o texto sem "Kora", em que a Kora respondeu). Dúvida nunca vira exemplo negativo.
+              Se a conversa continuar logo depois, a dúvida de nota alta vira "kora" (conversa_seguiu).
     """
     if chrome is True:   # o Chrome não ouvir "Kora" não prova nada (ele também erra): só vale o sim
         return "kora", "o reconhecimento do Chrome também ouviu “Kora”"
@@ -85,16 +101,47 @@ def rotular(texto: str, nota: float | None = None, chrome: bool | None = None) -
     while i < min(len(palavras), 3) - 1 and norm(palavras[i]) in _WAKE_FILLERS:
         i += 1
     primeira = palavras[i]
+    p1 = primeira.strip(",.?!;:")
     if wake_word_score(primeira) >= 0.85:
-        return "kora", f"começa com “{primeira.strip(',.?!;:')}”"
+        return "kora", f"começa com “{p1}”"
     if _parecida(primeira):
         pausa = bool(re.search(r"[,.?!;:…]$", primeira)) or len(palavras) == i + 1
         if pausa and nota is not None and nota >= 0.8:
-            return "provavel", f"começa com “{primeira.strip(',.?!;:')}” e uma pausa, e o modelo deu {round(nota * 100)}%"
-        return "duvida", f"começa com “{primeira.strip(',.?!;:')}”, que soa parecido com Kora"
+            return "provavel", f"começa com “{p1}” e uma pausa, e o modelo deu {round(nota * 100)}%"
+        return "duvida", f"começa com “{p1}”, que soa parecido com Kora"
     if any(wake_word_score(p) >= 0.85 or _parecida(p) for p in palavras[:4]):
         return "duvida", "tem algo parecido com Kora logo no começo"
-    return "nao", f"começa com “{primeira.strip(',.?!;:')}”, nada parecido com Kora"
+    if confiante(nota, limiar):
+        return "duvida", (f"nada parecido com Kora no texto, mas o modelo deu {round(nota * 100)}% "
+                          "(com folga acima do limiar) e a Kora respondeu")
+    if wake_at_start(texto, after_trigger=True):
+        return "duvida", "a checagem aceitou o começo como Kora"
+    return "nao", f"começa com “{p1}”, nada parecido com Kora, e a nota estava perto do limiar"
+
+
+def remarcar_confiantes() -> int:
+    """Trechos guardados como "não Kora" com nota alta (pela regra nova) passam a "dúvida".
+    Antes da checagem confiar no modelo, um "Kora" que a transcrição comeu virava negativo."""
+    n = 0
+    for j in sorted(USO.glob("*/*.json")) if USO.exists() else []:
+        try:
+            m = json.loads(j.read_text())
+        except (OSError, ValueError):
+            continue
+        if m.get("rotulo") == "nao" and m.get("tipo") == "disparo" and confiante(m.get("nota"), m.get("limiar")):
+            m["rotulo"] = "duvida"
+            m["motivo"] = f"remarcado: o modelo deu {round(m['nota'] * 100)}%, com folga acima do limiar (antes: {m.get('motivo')})"
+            _gravar_json(j, m)
+            n += 1
+    if n:
+        log.info("aprender: remarquei %d trechos de nota alta de não Kora para dúvida", n)
+    return n
+
+
+def _gravar_json(j: Path, m: dict) -> None:
+    tmp = j.with_suffix(".tmp")
+    tmp.write_text(json.dumps(m, ensure_ascii=False))
+    os.replace(tmp, j)
 
 
 # ---------------------------------------------------------------- guardar
@@ -123,23 +170,55 @@ def salvar(wav: bytes, meta: dict, agora: datetime | None = None) -> str:
 
 
 def registrar_disparo(wav: bytes, texto: str, nota: float | None = None, disparo_s: float | None = None,
-                      chrome: bool | None = None) -> dict | None:
+                      chrome: bool | None = None, limiar: float | None = None) -> dict | None:
     """O modelo acordou e a nuvem transcreveu: guarda com o rótulo automático."""
+    global _pendente
     if not ligado():
         return None
+    _pendente = None   # um disparo novo encerra a espera pelo anterior
     try:
-        rotulo, motivo = rotular(texto, nota, chrome)
+        rotulo, motivo = rotular(texto, nota, chrome, limiar)
         dur = _dur_wav(wav)
         if disparo_s is not None and not 0 <= disparo_s <= dur + 0.1:
             disparo_s = None
         meta = {"tipo": "disparo", "rotulo": rotulo, "motivo": motivo, "texto": texto,
                 "nota": None if nota is None else round(float(nota), 3),
-                "disparo_s": None if disparo_s is None else round(float(disparo_s), 3), "chrome": chrome}
+                "disparo_s": None if disparo_s is None else round(float(disparo_s), 3), "chrome": chrome,
+                "limiar": None if limiar is None else round(float(limiar), 3)}
         meta["id"] = salvar(wav, meta)
+        if rotulo == "duvida" and texto.strip() and confiante(nota, limiar):
+            _pendente = (_json_do(meta["id"]), time.monotonic())
         log.info("aprender: disparo guardado como %s (%s)", rotulo, motivo)
         return meta
     except Exception:
         log.exception("aprender: não consegui guardar o disparo")
+        return None
+
+
+def _json_do(ident: str) -> Path | None:
+    return next(iter(USO.glob(f"*/{ident}.json")), None)
+
+
+def conversa_seguiu(texto: str) -> dict | None:
+    """Chegou um pedido sem "Kora" logo depois (a conversa continuou): o disparo de nota alta sem
+    "Kora" no texto, guardado como dúvida, era mesmo "Kora"."""
+    global _pendente
+    if not _pendente or not (texto or "").strip():
+        return None
+    j, quando = _pendente
+    _pendente = None
+    if j is None or time.monotonic() - quando > SEGUIU_S:
+        return None
+    try:
+        m = json.loads(j.read_text())
+        if m.get("rotulo") != "duvida":
+            return None
+        m["rotulo"], m["seguiu"] = "kora", True
+        m["motivo"] = f"{m.get('motivo')}; a conversa continuou logo depois"
+        _gravar_json(j, m)
+        log.info("aprender: disparo %s virou acerto (a conversa continuou)", m.get("id"))
+        return m
+    except (OSError, ValueError):
         return None
 
 
@@ -322,6 +401,10 @@ def disparar_treino(motivo: str) -> bool:
 
 async def agendador(intervalo: float = 300) -> None:
     """Tarefa de fundo do servidor: limpa os trechos velhos e retreina uma vez por dia."""
+    try:
+        remarcar_confiantes()
+    except Exception:
+        log.exception("aprender: não consegui remarcar os trechos antigos")
     while True:
         try:
             agora = datetime.now(config.tz())

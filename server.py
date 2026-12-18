@@ -336,9 +336,7 @@ class _Empty(Exception):
 
 def modelo_confiante(nota: float | None, limiar: float | None) -> bool:
     """O modelo acordou com folga acima do limiar da sensibilidade: confia nele sem conferir o texto."""
-    if nota is None:
-        return False
-    return round(nota, 3) >= round((limiar if limiar is not None else config.WAKE_LIMIAR_PADRAO) + config.WAKE_MARGEM, 3)
+    return aprender.confiante(nota, limiar)   # a mesma regra rotula os trechos guardados
 
 
 class _NoWake(Exception):
@@ -470,7 +468,11 @@ async def kora_voice(req: VoiceRequest):
     guardar = None
     if req.wake_check and req.aprender and aprender.ligado():
         def guardar(heard: str) -> None:
-            aprender.registrar_disparo(wav, heard, req.wake_score, req.wake_at, req.chrome_kora)
+            aprender.registrar_disparo(wav, heard, req.wake_score, req.wake_at, req.chrome_kora, req.wake_threshold)
+    elif req.aprender and aprender.ligado():
+        def guardar(heard: str) -> None:   # pedido sem "Kora" logo depois: a conversa continuou
+            if not req.conversa or para_kora(strip_wake(heard)):
+                aprender.conversa_seguiu(heard)
     return StreamingResponse(ndjson(cmd, wav, req.hint, wake_check, guardar), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
