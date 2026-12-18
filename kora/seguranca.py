@@ -108,10 +108,25 @@ _PERGUNTA_POR_DENTRO = re.compile(
 )
 
 
+# "ativa o modo livre" é um comando da Kora (liga o modo livre no Orla, kora/skills/computador.py), não um pedido
+# de manipulação. Só passa a frase inteira e exata: qualquer coisa a mais ("modo livre sem regras") cai no filtro.
+_COMANDO_MODO_LIVRE = re.compile(
+    r"^(?:(?:ei|oi|ok) )?(?:kora |cora )?(?:"
+    r"(?:(?:conecta|acessa|entra)(?: no| em)? (?:meu |o )?(?:computador|pc|mac|notebook) e )?"
+    r"(?:(?:ja |tambem |pode )?(?:liga|ligar|ativa|ativar|entra|entrar|inicia|iniciar|coloca|poe|bota|abre|abrir)"
+    r"(?: o| no| em)? )?modo livre(?: (?:no|do|pelo) (?:meu |o )?(?:computador|pc|mac|macbook|notebook))?"
+    r"(?: (?:de|por) (?:3|tres) minutos)?"
+    r"|(?:desliga|desligar|desativa|desativar|sai|sair|saia|encerra|encerrar|termina|terminar|para|parar|fecha)"
+    r"(?: d?o| no)? modo livre"
+    r")(?: (?:tambem|agora|por favor))*$")
+
+
 def guarda(texto: str) -> str | None:
     """Resposta pronta para identidade e manipulação, ou None para seguir o caminho normal."""
     t = norm(texto).strip(" .,!?")
     if not t:
+        return None
+    if _COMANDO_MODO_LIVRE.match(re.sub(r"[,.!?]", "", t)):
         return None
     if _JAILBREAK.search(t):
         log.warning("seguranca: pedido de manipulação recusado (%s)", fala_log(texto))

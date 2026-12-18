@@ -648,7 +648,7 @@ async def health():
         "tools": {name: t.group for name, t in registry.tools.items()},
         "aprender": aprender.ligado(),
         "wakeword": {"versao": aprender.versao_modelo(), "aprendido": aprender.modelo_servido() != aprender.MODELO_BASE},
-        # app do Mac (pasta mac/): quantos pareados, quantos abertos agora e se a sessão está ligada
+        # app do Mac (o Orla): quantos pareados, quantos abertos agora e se a sessão está ligada
         "computador": {k: v for k, v in computador.hub.resumo().items() if k != "aparelhos"},
     }
 
@@ -782,7 +782,7 @@ async def oauth_volta(skill_id: str, request: Request, code: str = "", state: st
 app.include_router(aparelhos_casa.rotas)
 
 
-# ---------------------------------------------------------------- app do Mac (pasta mac/, kora/computador.py)
+# ---------------------------------------------------------------- app do Mac (Orla, kora/computador.py)
 @app.websocket("/ws/computador")
 async def computador_ws(ws: WebSocket):
     """O app do Mac fica ligado aqui. Os middlewares HTTP não veem WebSocket, então a mesma regra
@@ -822,7 +822,7 @@ async def computador_vincular(req: VincularRequest):
 async def computador_sessao(req: SessaoRequest):
     hub = computador.hub
     if req.ativa and not hub.online():
-        raise HTTPException(409, "o app Kora não está aberto em nenhum Mac pareado")
+        raise HTTPException(409, "o Orla não está aberto em nenhum Mac pareado")
     await hub.definir_sessao(req.ativa, "site")
     return hub.resumo()
 

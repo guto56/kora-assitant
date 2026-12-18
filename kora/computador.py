@@ -1,6 +1,7 @@
-"""App do Mac pareado com a Kora (ícone na barra de cima do macOS, pasta mac/).
+"""App do Mac pareado com a Kora: o Orla (assistente do Mac, repositório guto56/orla, Ajustes › Kora).
 
-Por enquanto o app só mostra que a Kora está conectada no computador: ele ainda não executa nada.
+Antes era um app de teste em mac/ (só mostrava "Kora conectada"). Desde 18/12 quem pareia é o Orla, e ele
+executa: no modo livre a Kora manda o que a pessoa falou e o Orla faz na tela do Mac (clica, digita, pesquisa).
 
 Pareamento, como uma TV com o app do celular:
   1. O app abre um WebSocket em /ws/computador e, sem token guardado, pede um código.
@@ -15,10 +16,17 @@ Errar o código MAX_TENTATIVAS vezes cancela todos os códigos abertos (o app pe
 e mostra a ilha "Kora conectada". "Kora, desconecta" desliga. O menu do app e o site também ligam e
 desligam. Quando o último app fecha, a sessão acaba.
 
+Modo livre (18/12): "Kora, ativa o modo livre" liga no Orla; enquanto está ligado, o que a pessoa fala
+vira um pedido{id,texto} para o Orla, que faz na tela e devolve resposta{id,texto} para a Kora falar.
+"Para" manda parar{} e desliga. O Orla também avisa livre{ativo} quando liga ou desliga por lá (voz no Mac,
+Esc duas vezes, 3 minutos sem pedido). Só apps que dizem pode:["pedido"] no oi/parear recebem pedidos.
+
 Mensagens (JSON, uma por quadro do WebSocket):
-  app -> servidor: oi{token,nome,versao} | parear{nome} | novo_codigo | sessao{ativa} | ping | desvincular
-  servidor -> app: ok{aparelho,nome,sessao} | token_invalido | codigo{codigo,expira_em} | codigo_cancelado
+  app -> servidor: oi{token,nome,versao,pode} | parear{nome,pode} | novo_codigo | sessao{ativa} | ping
+                   | desvincular | livre{ativo} | resposta{id,texto}
+  servidor -> app: ok{aparelho,nome,sessao,livre} | token_invalido | codigo{codigo,expira_em} | codigo_cancelado
                    | pareado{token,aparelho} | sessao{ativa,origem} | pong | desvinculado | erro{d}
+                   | livre{ativo,origem} | pedido{id,texto} | parar{}
 """
 from __future__ import annotations
 
@@ -43,6 +51,8 @@ MAX_PEDIDOS = 4                # apps esperando código ao mesmo tempo
 MAX_APARELHOS = 10
 PRIMEIRA_MENSAGEM_S = 10       # o app tem 10 s para dizer quem é
 MAX_MENSAGEM = 4096
+MAX_PEDIDO = 1000              # caracteres de um pedido para o Orla
+ESPERA_RESPOSTA_S = 45         # quanto a Kora espera o Orla terminar antes de dizer que ainda está fazendo
 
 
 def _agora() -> float:
@@ -66,6 +76,7 @@ class Conexao:
     aparelho: str = ""                 # vazio enquanto não pareou
     codigo: str = ""
     expira: float = 0.0
+    pode: frozenset[str] = frozenset()   # o que o app sabe fazer além de mostrar a conexão ("pedido")
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def mandar(self, msg: dict[str, Any]) -> bool:
@@ -81,8 +92,10 @@ class Hub:
     def __init__(self) -> None:
         self.conexoes: list[Conexao] = []
         self.sessao = False
+        self.livre = False             # modo livre: o que a pessoa fala vai para o Orla fazer na tela
         self.erros = 0
         self._dados: dict[str, Any] | None = None
+        self._esperando: dict[str, asyncio.Future] = {}
 
     # ------------------------------------------------------------ guardado (.kora/computador.json)
     def _carregar(self) -> dict[str, Any]:
@@ -113,9 +126,14 @@ class Hub:
             "pareados": self.pareados(),
             "online": len(online),
             "sessao": self.sessao,
+            "livre": self.livre,
             "aparelhos": [{"id": i, "nome": a.get("nome", "Mac"), "online": i in online,
                            "pareado_em": a.get("criado", "")} for i, a in self.aparelhos().items()],
         }
+
+    def executores(self) -> list[Conexao]:
+        """Apps pareados e abertos que executam pedidos (o Orla)."""
+        return [c for c in self.online() if "pedido" in c.pode]
 
     def nome_online(self) -> str:
         on = self.online()
@@ -168,7 +186,8 @@ class Hub:
         self._salvar()
         achado.codigo, achado.expira, achado.aparelho = "", 0.0, aparelho
         await achado.mandar({"t": "pareado", "token": token, "aparelho": aparelho})
-        await achado.mandar({"t": "ok", "aparelho": aparelho, "nome": achado.nome, "sessao": self.sessao})
+        await achado.mandar({"t": "ok", "aparelho": aparelho, "nome": achado.nome, "sessao": self.sessao,
+                             "livre": self.livre})
         log.info("computador pareado: %s", achado.nome)
         return {"ok": True, "nome": achado.nome, "aparelho": aparelho}
 
@@ -203,6 +222,9 @@ class Hub:
         on = self.online()
         ativa = bool(ativa) and bool(on)
         self.sessao = ativa
+        if not ativa:              # sem sessão não tem modo livre (o Orla desliga o dele ao receber sessao false)
+            self.livre = False
+            self._largar_pedidos()
         n = 0
         for c in on:
             if await c.mandar({"t": "sessao", "ativa": ativa, "origem": origem}):
@@ -212,6 +234,57 @@ class Hub:
     async def _sessao_sem_apps(self) -> None:
         if self.sessao and not self.online():
             self.sessao = False
+        if not self.sessao or not self.executores():
+            self.livre = False
+            self._largar_pedidos()
+
+    # ------------------------------------------------------------ modo livre (Orla)
+    async def definir_livre(self, ativo: bool, origem: str = "voz", menos: Conexao | None = None) -> int:
+        """Liga ou desliga o modo livre e avisa os apps que executam (menos quem avisou). Ligar liga a
+        sessão junto. Devolve quantos apps executam (0 = não deu para ligar)."""
+        execs = self.executores()
+        ativo = bool(ativo) and bool(execs)
+        if ativo and not self.sessao:
+            await self.definir_sessao(True, origem)
+        self.livre = ativo
+        if not ativo:
+            self._largar_pedidos()
+        for c in execs:
+            if c is not menos:
+                await c.mandar({"t": "livre", "ativo": ativo, "origem": origem})
+        return len(execs)
+
+    async def pedir(self, texto: str, espera: float = ESPERA_RESPOSTA_S) -> str | None:
+        """Manda o pedido para o Orla e espera a resposta dele. None = não terminou a tempo (ele continua
+        fazendo e mostra o resultado no Mac). "" = não tinha Orla aberto ou ele parou."""
+        execs = self.executores()
+        texto = " ".join(str(texto or "").split())[:MAX_PEDIDO]
+        if not execs or not texto:
+            return ""
+        pid = secrets.token_hex(6)
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._esperando[pid] = fut
+        try:
+            if not await execs[0].mandar({"t": "pedido", "id": pid, "texto": texto}):
+                return ""
+            try:
+                return await asyncio.wait_for(asyncio.shield(fut), espera)
+            except asyncio.TimeoutError:
+                return None
+        finally:
+            self._esperando.pop(pid, None)
+
+    async def parar(self) -> None:
+        """"Para": o Orla larga o que estava fazendo."""
+        for c in self.executores():
+            await c.mandar({"t": "parar"})
+        self._largar_pedidos()
+
+    def _largar_pedidos(self) -> None:
+        for fut in self._esperando.values():
+            if not fut.done():
+                fut.set_result("")
+        self._esperando.clear()
 
     # ------------------------------------------------------------ uma conexão
     async def atender(self, ws) -> None:
@@ -259,14 +332,18 @@ class Hub:
                 await con.mandar({"t": "token_invalido"})
                 return
             con.aparelho, con.codigo = aparelho, ""
+            con.pode = _pode(msg.get("pode"))
             a = self.aparelhos()[aparelho]
             if a.get("nome") != con.nome:
                 a["nome"] = con.nome
                 self._salvar()
-            await con.mandar({"t": "ok", "aparelho": aparelho, "nome": con.nome, "sessao": self.sessao})
+            await con.mandar({"t": "ok", "aparelho": aparelho, "nome": con.nome, "sessao": self.sessao,
+                              "livre": self.livre and "pedido" in con.pode})
         elif tipo in ("parear", "novo_codigo"):
             if msg.get("nome"):
                 con.nome = _limpa_nome(msg.get("nome"))
+            if "pode" in msg:
+                con.pode = _pode(msg.get("pode"))
             if con.aparelho:
                 await con.mandar({"t": "erro", "d": "este app já está pareado"})
                 return
@@ -279,8 +356,23 @@ class Hub:
         elif tipo == "desvincular":
             if con.aparelho:
                 await self.desvincular(con.aparelho)
+        elif tipo == "livre":
+            if not con.aparelho or "pedido" not in con.pode:
+                await con.mandar({"t": "erro", "d": "este app não executa pedidos"})
+                return
+            await self.definir_livre(bool(msg.get("ativo")), "app", menos=con)
+        elif tipo == "resposta":
+            fut = self._esperando.get(str(msg.get("id") or ""))
+            if con.aparelho and fut and not fut.done():
+                fut.set_result(" ".join(str(msg.get("texto") or "").split())[:MAX_PEDIDO])
         else:
             await con.mandar({"t": "erro", "d": "não conheço esta mensagem"})
+
+
+def _pode(v: Any) -> frozenset[str]:
+    if not isinstance(v, (list, tuple)):
+        return frozenset()
+    return frozenset(str(x)[:20] for x in v[:10])
 
 
 hub = Hub()

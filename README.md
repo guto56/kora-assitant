@@ -39,42 +39,30 @@ os dois sozinho, e a página reconecta o microfone e o servidor a cada 3 segundo
 Para desligar: Ctrl+C no terminal.
 Para gravar a sua voz e a da família (melhora o modelo da wake word): http://localhost:8000/gravar.
 
-## App da Kora no Mac
+## Mac: Orla e modo livre
 
-Um app pequeno para a barra de cima do macOS (sem ícone no Dock), feito em Swift, em `mac/`.
-Por enquanto ele só mostra que a Kora está conectada no computador: ainda não mexe em nada.
+Quem conecta a Kora no Mac é o **Orla**, o assistente do Mac (repositório `guto56/orla`). O app de teste
+que ficava em `mac/` (só mostrava "Kora conectada") saiu em 18/12/2026.
 
-**Instalar e atualizar:** não precisa fazer nada além do de sempre. No Mac, o `./kora.sh` confere o
-app toda vez que liga: se o código do app mudou (depois de um `git pull`), ele monta de novo, troca o
-app em `~/Applications/Kora.app` e abre; se está em dia, só abre. A Kora não espera por isso.
-Para montar ele precisa do Swift da Apple, uma vez só: `xcode-select --install`. Sem o Swift, ele
-tenta baixar o app pronto do GitHub (com o `gh` instalado e logado). Para não mexer no app:
-`KORA_MAC_APP=off` no `.env`.
+**Parear (uma vez):** com a Kora ligada, abra o Orla em **Ajustes › Kora** e aperte **Parear**. Ele mostra
+um código de 6 números (vale 5 minutos). No site da Kora, em **Ajustes › Computador**, digite o código e
+aperte **Vincular**. O Orla guarda a chave no Keychain e conecta sozinho sempre que a Kora estiver ligada.
+Endereço da Kora no Orla: `KORA_SERVIDOR` ou o campo em Ajustes › Kora (padrão `http://localhost:8000`).
 
-- Montar na mão: `mac/montar.sh` (sai em `mac/build/Kora.app`); montar, instalar e abrir: `mac/atualizar.sh`.
-- Pronto para baixar: cada build verde do workflow **App do Mac** (GitHub Actions) deixa o
-  `Kora-mac.zip` como artefato. O app não tem assinatura paga da Apple, então o app baixado pelo
-  navegador abre com aviso: clique com o botão direito no `Kora.app` e em **Abrir**; no macOS 15,
-  se não aparecer a opção, vá em **Ajustes do Sistema › Privacidade e Segurança › Abrir Mesmo Assim**,
-  ou rode `xattr -dr com.apple.quarantine ~/Applications/Kora.app`. O app montado pelo `./kora.sh`
-  não tem esse aviso.
+**Usar:**
+- "Kora, conecta no meu computador" liga a sessão; "Kora, desconecta" desliga.
+- "Kora, ativa o modo livre" (ou "conecta no meu computador e ativa o modo livre") liga o modo livre no
+  Orla e o modo conversa da Kora por 3 minutos. Daí tudo o que você fala, sem dizer "Kora", vai para o
+  Orla fazer na tela do Mac (abrir app, pesquisar no navegador, clicar, digitar), e a Kora fala o que ele
+  respondeu. Se ele demorar mais de 45 segundos, a Kora avisa e ele termina sozinho no Mac.
+- "Para" ou "sai do modo livre" faz o Orla largar o que estava fazendo e desliga o modo livre.
+- Sem o Orla aberto, "modo livre de 3 minutos" continua sendo o modo conversa, como antes.
+- O modo livre também liga pelo próprio Orla ("ativa o modo livre" falando com ele) e os dois ficam
+  sabendo. No Orla ele desliga com "para", Esc duas vezes ou 3 minutos sem falar.
 
-**Parear (uma vez):** abra o app. Ele mostra um código de 6 números (vale 5 minutos). No site da
-Kora, em **Ajustes › Computador**, digite o código e aperte **Vincular**. O app guarda a chave no
-Keychain e, dali em diante, conecta sozinho sempre que a Kora estiver ligada.
-
-**Usar:** "Kora, conecta no meu computador" (ou "acessa meu computador", "entra no meu Mac"…) acende
-o mascote na barra de cima, que respira e pisca, e mostra a ilha "Kora conectada" embaixo do notch.
-"Kora, desconecta" apaga. Dá pra juntar com o modo conversa: "Kora, conecta no meu computador e ativa
-o modo livre de 3 minutos". O menu do mascote também tem Conectar agora / Desconectar, o código,
-Desvincular, abrir ao iniciar o Mac e o endereço da Kora (padrão `http://localhost:8000`). Nos
-Ajustes do site aparece cada Mac pareado, se está aberto, e os botões Conectar e Desvincular.
-
-| Mascote | Quer dizer |
-| --- | --- |
-| apagado (cinza) | a Kora está desligada, ou este Mac ainda não foi pareado |
-| contorno | pareado, Kora em espera |
-| ciano, respirando | Kora conectada no computador |
+Mensagens do `/ws/computador` (só localhost): o app manda `oi`/`parear` com `pode: ["pedido", "livre"]`,
+`livre {ativo}` e `resposta {id, texto}`; a Kora manda `sessao`, `livre {ativo, origem}`, `pedido {id, texto}`
+e `parar`. Detalhes em `kora/computador.py`.
 
 ## Skills (como no app da Alexa)
 
@@ -378,9 +366,8 @@ tests/rodar.sh clima      # só os que têm "clima" no nome
 Ele usa o pytest se estiver instalado (`.venv/bin/pip install pytest`), e cada arquivo roda no seu
 próprio processo, como abaixo; sem pytest, roda um por um do mesmo jeito. Também dá para chamar o
 pytest direto: `.venv/bin/python -m pytest tests`. No GitHub, os mesmos testes rodam sozinhos a cada
-push e pull request para a main (`.github/workflows/testes.yml`). O app do Mac tem os seus:
-`cd mac && swift test` e o teste de ponta a ponta `mac/testes/ponta-a-ponta.sh` (app + servidor de verdade),
-que rodam num Mac do GitHub (`.github/workflows/mac.yml`).
+push e pull request para a main (`.github/workflows/testes.yml`). O modo livre tem os seus, com um
+Orla falso: `tests/test_computador_livre.py`.
 
 Um arquivo de cada vez:
 

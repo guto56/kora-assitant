@@ -1106,7 +1106,7 @@
   }
 
   /* ---------------------------------------------------------------- computador (app do Mac) */
-  // O app Kora do Mac mostra um código de 6 dígitos; aqui a pessoa digita e vincula. Depois,
+  // O Orla (app do Mac) mostra um código de 6 dígitos; aqui a pessoa digita e vincula. Depois,
   // "Kora, conecta no meu computador" acende o ícone dela na barra de cima do Mac (kora/computador.py).
   async function loadComputador() {
     try {
