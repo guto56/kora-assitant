@@ -31,6 +31,7 @@ from pathlib import Path
 
 from . import config
 from .text import _WAKE_FILLERS, _edit_distance, _phonetic, norm, wake_at_start, wake_word_score
+from .seguranca import fala_log
 
 log = logging.getLogger("kora.aprender")
 
@@ -236,7 +237,7 @@ def registrar_perdido(wav: bytes, texto: str, nota_max: float | None = None) -> 
     meta = {"tipo": "perdido", "rotulo": "perdido", "motivo": "o Chrome ouviu “Kora” e o modelo não acordou",
             "texto": texto, "nota": None if nota_max is None else round(float(nota_max), 3)}
     meta["id"] = salvar(wav, meta)
-    log.info("aprender: acerto perdido guardado (%r, maior nota %s)", texto, meta["nota"])
+    log.info("aprender: acerto perdido guardado (%s, maior nota %s)", fala_log(texto), meta["nota"])
     return meta
 
 
