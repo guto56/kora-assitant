@@ -180,10 +180,44 @@ def test_ajustes_e_senha_nunca_voltam() -> None:
 
 def test_conversa_opcoes() -> None:
     conv = skills.get("conversa")
-    assert conv.para_caixinha() == {"ativa": True, "quando": "sempre", "segundos": 6}
-    skills.guardar_ajustes(conv, {"quando": "pergunta", "segundos": "99"})   # 99 não é opção: ignorado
-    assert conv.para_caixinha()["quando"] == "pergunta" and conv.para_caixinha()["segundos"] == 6
-    skills.guardar_ajustes(conv, {"_limpar": ["quando", "segundos"]})
+    assert conv.para_caixinha() == {"ativa": True, "segundos": 180}
+    assert conv.ajustes == []
+
+
+def _conv(texto: str, ligado: bool = False):
+    from kora.skills import conversa
+    return asyncio.run(conversa.SKILL.responder(skills.Ctx(texto, [], {"conversa": ligado})))
+
+
+def test_modo_conversa_liga_e_desliga_por_voz() -> None:
+    from kora.skills import conversa
+    for frase in ("Kora, modo conversa", "liga o modo conversa", "ativa o modo conversa", "vamos conversar",
+                  "Kora, conversa comigo", "entra no modo conversa"):
+        r = _conv(frase)
+        assert r and r.acoes == [{"tipo": "conversa", "ligar": True, "segundos": 180}], frase
+        assert r.fala == conversa.LIGOU
+    assert _conv("modo conversa", ligado=True).fala == conversa.JA_LIGADO
+    for frase in ("encerra a conversa", "pode parar a conversa", "Kora, desliga o modo conversa", "chega de conversa",
+                  "sai do modo conversa", "termina a conversa", "para a conversa"):
+        r = _conv(frase)
+        assert r and r.acoes == [{"tipo": "conversa", "ligar": False}] and r.fala == conversa.ENCERROU, frase
+    # com o modo ligado, "para" e "chega" encerram; com ele desligado são do comando de calar
+    assert _conv("para", ligado=True).acoes == [{"tipo": "conversa", "ligar": False}]
+    assert _conv("chega", ligado=True).acoes == [{"tipo": "conversa", "ligar": False}]
+    assert _conv("para") is None and _conv("chega") is None
+    # conversa normal não liga nada
+    for frase in ("como foi a conversa com o chefe", "me explica o que é conversão", "vai chover hoje"):
+        assert _conv(frase) is None, frase
+
+
+def test_modo_conversa_desligado_no_menu() -> None:
+    conv = skills.get("conversa")
+    skills.ligar(conv.id, False)
+    try:
+        r = asyncio.run(skills.atender(skills.Ctx("modo conversa")))
+        assert r and "desligada" in r.fala and not r.acoes
+    finally:
+        skills.ligar(conv.id, True)
 
 
 def test_registro_tem_tudo() -> None:
@@ -225,6 +259,23 @@ def test_modo_conversa_ignora_ruido() -> None:
         assert [e["t"] for e in evs][:1] == ["ignorado"] and not any(e["t"] == "sent" for e in evs), evs
         evs = eventos(client, {"text": "que horas são", "conversa": True})
         assert any(e["t"] == "sent" for e in evs)
+        evs = eventos(client, {"text": "Obrigado por assistir!", "conversa": True, "estado": {"conversa": True}})
+        assert [e["t"] for e in evs][:1] == ["ignorado"], evs
+
+
+def test_servidor_modo_conversa() -> None:
+    from kora.skills import conversa
+    with TestClient(server.app) as client:
+        evs = eventos(client, {"text": "Kora, modo conversa"})
+        assert any(e["t"] == "acao" and e["tipo"] == "conversa" and e["ligar"] for e in evs), evs
+        assert any(e["t"] == "sent" and e["d"] == conversa.LIGOU for e in evs)
+        # já no modo, sem "Kora": "encerra a conversa" desliga
+        evs = eventos(client, {"text": "encerra a conversa", "conversa": True, "estado": {"conversa": True}})
+        assert any(e["t"] == "acao" and e["tipo"] == "conversa" and e["ligar"] is False for e in evs), evs
+        r = client.post("/api/conversa/fim", json={"tts": "browser"})
+        evs = [json.loads(line) for line in r.text.splitlines() if line.strip()]
+        assert any(e["t"] == "sent" and e["d"] == conversa.FIM_TEMPO for e in evs), evs
+        assert evs[-1]["t"] == "done" and evs[-1]["route"] == "conversa"
 
 
 def test_menu_skills_api() -> None:

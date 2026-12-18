@@ -59,11 +59,15 @@ mudar os ajustes e conectar ou desconectar contas.
 | Hora e data | "que horas são?", "que dia é hoje?" | nada |
 | Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | endereço e token do Home Assistant (passo a passo abaixo) |
 | Pesquisa na web | "quanto tá o dólar?" | `OPENROUTER_API_KEY` |
-| Modo conversa | depois de responder, ela continua ouvindo uns segundos sem precisar dizer "Kora" (anel azul piscando) | nada. Ajuste "sempre" ou "só quando ela perguntar", e quantos segundos |
+| Modo conversa | "Kora, modo conversa" liga uma conversa livre: você fala à vontade sem dizer "Kora" por até 3 minutos (anel rosa e o tempo que falta na tela). "Encerra a conversa", "chega de conversa" ou "para" desliga | nada |
 
 O que você muda no menu fica em `.kora/skills.json`, neste computador (fora do git, só o seu usuário
 lê). Token e senha nunca voltam para o navegador: o cartão mostra só "guardado". O menu só abre
 pelo próprio computador (localhost) e recusa pedidos vindos de outros sites.
+
+Fora do modo conversa, toda vez precisa dizer "Kora", como antes. A única exceção é a de sempre:
+quando ela faz uma pergunta, dá 6 segundos para responder sem o nome (Ajustes da caixinha, "Continuar ouvindo").
+Quando os 3 minutos acabam, ela avisa numa frase curta e volta ao normal.
 
 No modo conversa a Kora ignora calada o que não parece ser para ela: silêncio, ruído, "hm" e o que a
 transcrição inventa no silêncio ("obrigado por assistir"). O detector de fala da caixinha já corta o resto.
@@ -215,13 +219,16 @@ Pedido (`POST /api/kora/voz`, JSON):
 
 ```json
 {"audio": "<WAV 16 kHz mono PCM16 em base64, até 30 s>", "hint": "", "history": [], "audio_format": "pcm", "wake_check": true,
- "estado": {"timers": [{"id": "a1", "nome": "arroz", "alarme": false, "fim": 1797560000000}], "tocando": false, "falando": false},
+ "estado": {"timers": [{"id": "a1", "nome": "arroz", "alarme": false, "fim": 1797560000000}], "tocando": false, "falando": false,
+            "conversa": false},
  "conversa": false}
 ```
 
 `estado` é o que está acontecendo na caixinha (timers correndo, alarme tocando), para "quanto falta?"
 e "para". `conversa: true` quando a fala veio do modo conversa, sem "Kora": se não for para ela, vem
-`{"t":"ignorado"}` e nenhuma resposta.
+`{"t":"ignorado"}` e nenhuma resposta. `estado.conversa: true` quando o modo conversa está ligado: aí
+"para" e "chega" encerram o modo. Ligar e desligar chegam como `{"t":"acao","tipo":"conversa","ligar":true,"segundos":180}`;
+quando o tempo acaba, a caixinha pede `POST /api/conversa/fim` para a Kora avisar.
 
 `wake_check: true` quando o modelo da wake word acordou a caixinha: o áudio começa com o "Kora" e a nuvem
 confere. Se a transcrição não começar com "Kora", vem `{"t":"nowake","d":"<o que ouviu>"}` e um `done` sem resposta.
