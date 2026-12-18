@@ -161,13 +161,20 @@ def salvar(wav: bytes, meta: dict, agora: datetime | None = None) -> str:
     """Grava o trecho e o rótulo. Devolve o id."""
     agora = agora or datetime.now()
     pasta = USO / agora.strftime("%Y-%m-%d")
-    pasta.mkdir(parents=True, exist_ok=True)
+    from .dados import pasta_privada
+    for p in (DADOS, USO, pasta):  # trechos de voz da casa: só o seu usuário lê
+        pasta_privada(p)
     ident = f"{agora.strftime('%H%M%S')}-{agora.microsecond // 1000:03d}-{secrets.token_hex(2)}"
     meta = {"id": ident, "quando": agora.isoformat(timespec="seconds"), "dur_s": round(_dur_wav(wav), 3), **meta}
     tmp = pasta / f".{ident}.tmp"
     tmp.write_bytes(wav)
     os.replace(tmp, pasta / f"{ident}.wav")
     (pasta / f"{ident}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
+    for f in (pasta / f"{ident}.wav", pasta / f"{ident}.json"):
+        try:
+            os.chmod(f, 0o600)
+        except OSError:
+            pass
     return ident
 
 

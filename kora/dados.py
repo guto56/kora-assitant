@@ -42,3 +42,13 @@ def gravar(nome: str, valor: Any) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(valor, f, ensure_ascii=False, indent=1)
         os.replace(tmp, alvo)
+
+
+def pasta_privada(pasta: Path) -> Path:
+    """Cria a pasta (e as de cima que faltarem) legível só pelo seu usuário (áudios, gravações)."""
+    pasta.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(pasta, 0o700)
+    except OSError:
+        pass
+    return pasta

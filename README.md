@@ -192,6 +192,24 @@ Está em `kora/seguranca.py`, em três camadas:
 O que as pessoas falam não vai para o log do servidor, só o tamanho (`KORA_LOG_FALAS=on` mostra o
 texto, para depurar). Chaves, tokens e códigos de login nunca aparecem no log.
 
+## Segurança do servidor
+
+- **Só este computador**: o `./kora.sh` sobe o servidor em `127.0.0.1`, e ele só responde quando o
+  endereço pedido é `localhost` ou `127.0.0.1` (isso barra o truque de um site apontar o nome dele
+  para o seu computador). Para a caixinha de verdade em outro aparelho da rede: `KORA_HOST=0.0.0.0`
+  e o endereço dela em `KORA_HOSTS` (ex.: `KORA_HOSTS=192.168.0.20`). O menu Skills continua só no
+  próprio computador.
+- **Outros sites**: pedido que muda algo (POST, DELETE) vindo de outra página é recusado (Origin e
+  `Sec-Fetch-Site`). Nenhum site de fora consegue mandar a Kora falar, apagar áudios ou mexer em contas.
+- **Tamanho e quantidade**: áudio até ~2 MB, texto até 2.000 letras, histórico até 40 mensagens, e
+  até 60 pedidos por minuto por endereço (`KORA_LIMITE_MINUTO`).
+- **Contas**: login com OAuth usa `state` e PKCE; tokens ficam em `.kora/` (pasta 700, arquivos 600)
+  e nunca voltam para o navegador. Os áudios guardados para aprender o "Kora" e as gravações da
+  família também ficam só para o seu usuário.
+- **Chaves**: ficam só no `.env` do servidor. O navegador não recebe nenhuma, e o log troca chaves,
+  tokens e códigos de login por `***`.
+- A página não abre dentro de outro site (contra clique disfarçado) e `/docs` está desligado.
+
 ## Chaves
 
 | Variável | Para quê |
@@ -228,6 +246,7 @@ python tests/test_wake_check.py
 python tests/test_resposta.py
 python tests/test_sem_inventar.py
 python tests/test_seguranca.py  # identidade, jailbreak, injection na pesquisa e em ferramenta, filtro antes da voz
+python tests/test_seguranca_servidor.py  # só localhost, outros sites, tamanho, limite de pedidos, log sem segredos
 python tests/test_seguranca.py --real  # as mesmas perguntas no modelo de verdade (usa a chave do .env, gasta centavos)
 python tests/test_skills.py     # skills, menu, timers, comandos, casa e modo conversa
 python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)

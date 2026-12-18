@@ -100,7 +100,7 @@ def test_caixinha_toca_na_hora() -> None:
         {"id": "b2", "texto": "ligar pro médico", "quando": agora + 3_600_000, "criado": agora},
         {"id": "c3", "texto": "regar as plantas", "quando": agora - 3_600_000, "criado": agora - 7_200_000},
     ])
-    with TestClient(server.app) as client:
+    with TestClient(server.app, base_url="http://localhost") as client:
         venc = client.get("/api/health").json()["lembretes"]
         assert [v["id"] for v in venc] == ["c3", "a1"], venc
         r = client.post("/api/lembretes/a1/tocar", json={"tts": "browser"})

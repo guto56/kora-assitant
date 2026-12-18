@@ -217,7 +217,7 @@ def servidor() -> None:
     wav = (ROOT / "tests" / "fixtures" / "fala-kora.wav").read_bytes()
 
     async def run() -> None:
-        c = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://kora")
+        c = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://localhost")
         body = {"audio": base64.b64encode(wav).decode(), "wake_check": True, "wake_score": 0.89, "wake_at": 1.6}
         r = await c.post("/api/kora/voz", json=body)
         assert r.status_code == 200, r.text

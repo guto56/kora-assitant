@@ -240,7 +240,7 @@ def eventos(client: TestClient, body: dict) -> list[dict]:
 
 
 def test_servidor_manda_acoes() -> None:
-    with TestClient(server.app) as client:
+    with TestClient(server.app, base_url="http://localhost") as client:
         evs = eventos(client, {"text": "Kora, timer de 5 minutos"})
         acao = next(e for e in evs if e["t"] == "acao")
         assert acao["tipo"] == "timer" and acao["dur"] == 300
@@ -256,7 +256,7 @@ def test_servidor_manda_acoes() -> None:
 def test_modo_conversa_ignora_ruido() -> None:
     assert not server.para_kora("hm") and not server.para_kora("") and not server.para_kora("[música]")
     assert not server.para_kora("Obrigado por assistir!") and server.para_kora("e amanhã?")
-    with TestClient(server.app) as client:
+    with TestClient(server.app, base_url="http://localhost") as client:
         evs = eventos(client, {"text": "hmm", "conversa": True})
         assert [e["t"] for e in evs][:1] == ["ignorado"] and not any(e["t"] == "sent" for e in evs), evs
         evs = eventos(client, {"text": "que horas são", "conversa": True})
@@ -267,7 +267,7 @@ def test_modo_conversa_ignora_ruido() -> None:
 
 def test_servidor_modo_conversa() -> None:
     from kora.skills import conversa
-    with TestClient(server.app) as client:
+    with TestClient(server.app, base_url="http://localhost") as client:
         evs = eventos(client, {"text": "Kora, modo conversa"})
         assert any(e["t"] == "acao" and e["tipo"] == "conversa" and e["ligar"] for e in evs), evs
         assert any(e["t"] == "sent" and e["d"] == conversa.LIGOU for e in evs)

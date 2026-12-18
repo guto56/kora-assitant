@@ -107,7 +107,7 @@ class FakeOpenRouter:
 
 
 async def ask(text: str) -> list[dict]:
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://kora")
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://localhost")
     r = await client.post("/api/kora", json={"text": text, "tts": "browser"})
     assert r.status_code == 200, r.text
     return [json.loads(line) for line in r.text.splitlines() if line.strip()]

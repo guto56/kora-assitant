@@ -48,7 +48,7 @@ def check(provider: str) -> None:
     tts.http = httpx.AsyncClient(transport=httpx.MockTransport(fake))
 
     async def run() -> None:
-        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://kora")
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://localhost")
         body = {"audio": base64.b64encode(WAV).decode(), "hint": "", "audio_format": "pcm"}
         r = await client.post("/api/kora/voz", json=body)
         assert r.status_code == 200, r.text
