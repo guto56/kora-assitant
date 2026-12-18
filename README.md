@@ -62,7 +62,10 @@ mudar os ajustes e conectar ou desconectar contas.
 | Sorteios e brincadeiras | "cara ou coroa", "rola um dado", "escolhe um número de 1 a 100", "sorteia entre João, Maria e Pedro", "pedra, papel e tesoura" | nada |
 | Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | o endereço da casa e o botão **Conectar** (login do próprio Home Assistant) |
 | Ar-condicionado (Gree) | "liga o ar", "ar em 22 graus", "deixa o ar mais frio", "modo seco", "ventilação do ar no máximo", "liga o swing do ar", "desliga o ar daqui a 1 hora", "como está o ar?" | nada: a Kora acha o ar Gree sozinha no mesmo Wi-Fi e controla pela rede local, sem conta e sem nuvem. Sem Gree, usa o ar do Home Assistant |
-| Pesquisa na web | "quanto tá o dólar?" | `OPENROUTER_API_KEY` |
+| Cotação de moedas | "quanto tá o dólar?", "cotação do euro", "quanto vale o bitcoin?", "converte 50 dólares em reais" | nada: AwesomeAPI, grátis e sem conta. Se ela falhar, tenta pela pesquisa na web |
+| Wikipédia | "quem foi Santos Dumont?", "quem é Caetano Veloso?", "o que foi a Revolução Francesa?", "me fala sobre capivaras" | nada: lê o começo do verbete da Wikipédia em português. Se não achar, segue para a pesquisa/IA |
+| Notícias | "quais as notícias?", "últimas notícias", "manchetes de hoje" | nada: manchetes da Agência Brasil (RSS aberto). Dá pra trocar o feed e quantas manchetes no menu |
+| Pesquisa na web | "quanto tá a gasolina?", "quem ganhou o jogo do Flamengo?", "notícias do Flamengo" | `OPENROUTER_API_KEY` |
 | Modo conversa | "Kora, modo conversa" liga uma conversa livre: você fala à vontade sem dizer "Kora" por até 3 minutos (anel rosa e o tempo que falta na tela). "Encerra a conversa", "chega de conversa" ou "para" desliga | nada |
 
 O que você muda no menu fica em `.kora/skills.json`, neste computador (fora do git, só o seu usuário
@@ -285,6 +288,7 @@ python tests/test_skills.py     # skills, menu, timers, comandos, casa e modo co
 python tests/test_ar.py         # ar Gree simulado (firmware antigo e novo): achar, ligar, temperatura, timer, menu
 python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)
 python tests/test_alexa_locais.py  # contas, conversões, datas e feriados, sorteios e hora em outras cidades
+python tests/test_alexa_web.py  # moedas, Wikipédia e notícias com os serviços simulados (sem internet)
 python tests/test_lembretes_listas.py  # lembretes (guardar, tocar na hora, reiniciar) e listas
 python tests/test_musica.py     # Spotify simulado: login PKCE, tocar, pausar, sem aparelho, sem Premium
 python tests/test_bomdia_agenda.py  # rotina de bom dia e Google Agenda simulados

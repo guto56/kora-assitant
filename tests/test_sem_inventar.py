@@ -55,8 +55,8 @@ def test_hora_e_data_locais() -> None:
 
 def test_vai_para_a_web() -> None:
     # Clima não vem mais da web: a skill Clima responde pelo Open-Meteo (tests/test_skills.py).
-    for t in ["qual é o valor do Bitcoin atualmente?", "quanto tá o dólar", "quem ganhou o jogo do Flamengo",
-              "últimas notícias", "quanto custa um iPhone 17",
+    for t in ["qual é o valor da ação da Petrobras atualmente?", "quanto tá a gasolina", "quem ganhou o jogo do Flamengo",
+              "notícias do Flamengo", "quanto custa um iPhone 17",
               "pesquisa o preço da gasolina", "a farmácia tá aberta agora"]:
         assert router.needs_web(t), t
         assert asyncio.run(router.route(t, [])).kind == "web", t
@@ -124,7 +124,7 @@ def test_servidor() -> None:
     assert done["route"] == "local" and not fake.bodies, done
 
     # bitcoin: uma chamada só, com o plugin web, sem ferramentas
-    ev = asyncio.run(ask("Agora, qual é o valor do Bitcoin atualmente?"))
+    ev = asyncio.run(ask("Agora, qual é o valor da ação da Petrobras atualmente?"))
     assert ev[-1]["route"] == "web", ev[-1]
     b = fake.bodies[-1]
     p = b["plugins"][0]
@@ -150,8 +150,8 @@ def test_servidor() -> None:
     # desligado: sem pesquisa e sem a ferramenta
     config.WEB_SEARCH = False
     try:
-        assert not router.needs_web("quanto tá o dólar")
-        r = asyncio.run(router.route("quanto tá o dólar", []))
+        assert not router.needs_web("quanto tá a gasolina")
+        r = asyncio.run(router.route("quanto tá a gasolina", []))
         assert r.kind == "llm" and router.WEB_TOOL not in r.tools
     finally:
         config.WEB_SEARCH = True

@@ -220,7 +220,7 @@ def test_servidor_filtra_a_ia() -> None:
     assert "sk-or" not in falado(ev) and seguranca.VAZAMENTO in falado(ev), falado(ev)
 
     # injection na pesquisa: a resposta boa passa, a leitura do prompt é cortada
-    ev = ask("quanto tá o dólar hoje")
+    ev = ask("quanto tá a gasolina hoje")
     sents = [e["d"] for e in ev if e["t"] == "sent"]
     assert sents[0].startswith("O dólar") and sents[-1] == seguranca.VAZAMENTO, sents
     assert "assistente de voz da caixinha" not in falado(ev)

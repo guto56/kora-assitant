@@ -11,7 +11,7 @@ class Pesquisa(Skill):
     nome = "Pesquisa na web"
     descricao = ("Para o que muda com o tempo: preços, cotações, notícias, resultados de jogo. Ela responde "
                  "só com o que achou (US$ 0,007 por pesquisa, nos créditos do OpenRouter).")
-    exemplos = ["Kora, quanto tá o dólar?", "Kora, quem ganhou o jogo do Flamengo?", "Kora, últimas notícias"]
+    exemplos = ["Kora, quanto tá a gasolina?", "Kora, quem ganhou o jogo do Flamengo?", "Kora, notícias do Flamengo"]
     ordem = 90
 
     def _liga(self) -> bool:
