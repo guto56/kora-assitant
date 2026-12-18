@@ -727,7 +727,8 @@ async function send(text) {
       while ((nl = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
         if (!line.trim() || S.turn !== turn) continue;
-        const ev = JSON.parse(line);
+        let ev;
+        try { ev = JSON.parse(line); } catch { log("Pulei uma linha estragada da resposta."); continue; }
         if (ev.t === "sent") {
           turn.sentences.push(ev.d);
           els.reply.textContent = turn.sentences.join(" ");
@@ -737,7 +738,7 @@ async function send(text) {
         } else if (ev.t === "say") {
           Voice.speakBrowser(ev.d);   // server TTS failed for this sentence
         } else if (ev.t === "meta") {
-          log(`rota: ${ev.route}${ev.tools.length ? " · tools: " + ev.tools.join(", ") : ""}`);
+          log(`rota: ${ev.route}${ev.tools && ev.tools.length ? " · tools: " + ev.tools.join(", ") : ""}`);
         } else if (ev.t === "tool") {
           log(`tool ${ev.name} (${ev.ms} ms)`);
         } else if (ev.t === "error") {

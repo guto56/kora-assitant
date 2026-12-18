@@ -210,6 +210,28 @@ def test_sem_internet_fala_frase_curta() -> None:
         llm.http, config.OPENROUTER_API_KEY = antigo_http, antiga_chave
 
 
+def test_tools_json_e_mcp_estragados_nao_impedem_de_ligar() -> None:
+    """Um tools.json ou mcp_servers.json com formato errado não pode derrubar o servidor na
+    hora de ligar (o kora.sh ficaria religando sem parar)."""
+    from kora.integrations import mcp_bridge, webhooks
+    antigo_tools, antigo_mcp = config.TOOLS_FILE, config.MCP_FILE
+    pasta = Path(tempfile.mkdtemp(prefix="kora-tools-"))
+    try:
+        for conteudo in ('[1, 2]', '{"tools": [{"description": "sem nome"}, 3, {"name": "ok_tool"}]}',
+                         '{"tools": {"a": 1}}', '{"tools": [{"name": "x", "url": 5, "keywords": "abc"}]}'):
+            config.TOOLS_FILE = pasta / "tools.json"
+            config.TOOLS_FILE.write_text(conteudo)
+            webhooks.register()
+        assert "ok_tool" in __import__("kora.registry", fromlist=["registry"]).registry.tools
+        for conteudo in ('[1]', '{"servers": [1, 2]}', '{"servers": {"a": 3}}'):
+            config.MCP_FILE = pasta / "mcp_servers.json"
+            config.MCP_FILE.write_text(conteudo)
+            asyncio.run(mcp_bridge.start())
+            asyncio.run(mcp_bridge.stop())
+    finally:
+        config.TOOLS_FILE, config.MCP_FILE = antigo_tools, antigo_mcp
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):

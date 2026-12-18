@@ -68,20 +68,31 @@ def register() -> None:
     if not path.exists():
         return
     try:
-        entries = json.loads(path.read_text()).get("tools", [])
-    except (OSError, json.JSONDecodeError) as exc:
+        dados = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
         log.error("tools.json invalid: %s", exc)
         return
+    entries = dados.get("tools", []) if isinstance(dados, dict) else []
+    if not isinstance(entries, list):
+        log.error("tools.json invalid: \"tools\" precisa ser uma lista")
+        return
+    count = 0
     for e in entries:
-        url = _expand(e.get("url", ""))
+        # uma entrada com formato errado é pulada: não pode impedir a Kora de ligar
+        if not isinstance(e, dict) or not isinstance(e.get("name"), str) or not e["name"].strip():
+            log.error("tools.json: entrada sem \"name\" ignorada")
+            continue
+        kws = e.get("keywords", [])
         registry.register(Tool(
             name=e["name"],
-            description=e.get("description", e["name"]),
-            parameters=e.get("parameters") or {"type": "object", "properties": {}},
-            handler=_make_handler(url, e.get("method", "POST").upper(), e["name"], e.get("reply")),
-            keywords=e.get("keywords", []),
+            description=str(e.get("description") or e["name"]),
+            parameters=e.get("parameters") if isinstance(e.get("parameters"), dict) else {"type": "object", "properties": {}},
+            handler=_make_handler(_expand(str(e.get("url") or "")), str(e.get("method") or "POST").upper(), e["name"],
+                                  e.get("reply")),
+            keywords=[str(k) for k in kws] if isinstance(kws, list) else [],
             group="webhook",
-            priority=e.get("priority", 0),
+            priority=e.get("priority", 0) if isinstance(e.get("priority", 0), (int, float)) else 0,
             speak_result=bool(e.get("reply")),
         ))
-    log.info("tools.json: %d tools", len(entries))
+        count += 1
+    log.info("tools.json: %d tools", count)
