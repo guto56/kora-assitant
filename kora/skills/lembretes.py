@@ -1,4 +1,5 @@
-"""Lembretes: "me lembra às 18h de comprar pão", "daqui a 20 minutos me lembra de tirar o bolo".
+"""Lembretes: "me lembra às 18h de comprar pão", "daqui a 20 minutos me lembra de tirar o bolo",
+"me lembra todo dia às 8 de tomar o remédio" (os que repetem voltam para o próximo dia marcado depois de tocar).
 
 Ficam guardados no servidor (.kora/lembretes.json), então sobrevivem a desligar e ligar.
 A caixinha pergunta pelos vencidos junto com o /api/health (a cada 3 s) e, quando dá a hora,
@@ -16,6 +17,7 @@ from .. import config, dados
 from ..text import now
 from . import Ctx, Resposta, Skill, restaura
 from .numeros import falar_quando, horario, texto_preparado
+from .repeticao import dias_do_pedido, falar_dias, proxima, tira_repeticao
 
 ARQUIVO = "lembretes.json"
 ATRASO_S = 600          # tocou mais de 10 min depois da hora (servidor ou página desligados): diz a hora certa
@@ -47,9 +49,11 @@ def _gravar(itens: list[dict[str, Any]]) -> None:
     dados.gravar(ARQUIVO, itens)
 
 
-def criar(texto: str, quando: datetime) -> dict[str, Any]:
+def criar(texto: str, quando: datetime, dias: tuple[int, ...] | None = None) -> dict[str, Any]:
     item = {"id": uuid.uuid4().hex[:10], "texto": texto, "quando": int(quando.timestamp() * 1000),
             "criado": int(time.time() * 1000)}
+    if dias:
+        item["repetir"] = list(dias)
     _gravar(todos() + [item])
     return item
 
@@ -59,12 +63,24 @@ def vencidos(agora_ms: int | None = None) -> list[dict[str, Any]]:
     return [{"id": i["id"], "texto": i["texto"]} for i in todos() if i.get("quando", 0) <= agora_ms]
 
 
+def _dias(item: dict[str, Any]) -> tuple[int, ...]:
+    r = item.get("repetir")
+    return tuple(sorted({int(d) for d in r if isinstance(d, int) and 0 <= d <= 6})) if isinstance(r, list) else ()
+
+
 def entregar(lid: str) -> dict[str, Any] | None:
-    """Tira o lembrete da lista e devolve. None se já foi entregue (ou não existe)."""
+    """Tira o lembrete da lista e devolve (o que repete fica, marcado para o próximo dia).
+    None se já foi entregue (ou não existe)."""
     itens = todos()
     item = next((i for i in itens if i["id"] == lid), None)
     if item:
-        _gravar([i for i in itens if i["id"] != lid])
+        resto = [i for i in itens if i["id"] != lid]
+        dias = _dias(item)
+        if dias:
+            q = datetime.fromtimestamp(item["quando"] / 1000, config.tz())
+            seguinte = proxima(q.hour, q.minute, dias, max(q, now()))
+            resto.append({**item, "quando": int(seguinte.timestamp() * 1000)})
+        _gravar(resto)
     return item
 
 
@@ -89,10 +105,17 @@ def _texto_do_lembrete(original: str, s: str, spans: list[tuple[int, int]]) -> s
     return restaura(s, original)
 
 
+def _quando_falado(item: dict[str, Any], agora: datetime) -> str:
+    quando = datetime.fromtimestamp(item["quando"] / 1000, config.tz())
+    dias = _dias(item)
+    if dias:
+        return f"{falar_dias(dias)} {falar_quando(quando, agora).split(' ', 1)[1]}"
+    return falar_quando(quando, agora)
+
+
 def _lista_falada(itens: list[dict[str, Any]]) -> str:
     agora = now()
-    partes = [f"{i['texto']}, {falar_quando(datetime.fromtimestamp(i['quando'] / 1000, config.tz()), agora)}" for i in itens]
-    return "; ".join(partes)
+    return "; ".join(f"{i['texto']}, {_quando_falado(i, agora)}" for i in itens)
 
 
 def _acha(itens: list[dict[str, Any]], resto: str) -> list[dict[str, Any]]:
@@ -110,7 +133,7 @@ class Lembretes(Skill):
     descricao = ("Lembra você de algo numa hora certa. Ficam guardados no servidor e tocam na caixinha, "
                  "mesmo depois de desligar e ligar.")
     exemplos = ["Kora, me lembra às 18h de comprar pão", "Kora, daqui a 20 minutos me lembra de tirar o bolo",
-                "Kora, me lembra amanhã às 9 de ligar pro médico", "Kora, quais são meus lembretes?",
+                "Kora, me lembra amanhã às 9 de ligar pro médico", "Kora, me lembra todo dia às 8 de tomar o remédio", "Kora, quais são meus lembretes?",
                 "Kora, cancela o lembrete do médico"]
     ordem = 30
 
@@ -163,9 +186,13 @@ class Lembretes(Skill):
                 return Resposta(f"Apaguei o lembrete de {achados[0]['texto']}.")
             return Resposta(f"Apaguei {len(achados)} lembretes.")
 
-        s = texto_preparado(ctx.text)
-        h = horario(ctx.text, agora)
+        dias = dias_do_pedido(t)
+        base = tira_repeticao(ctx.text) if dias else ctx.text     # "todo dia" não é o assunto nem a hora
+        s = texto_preparado(base)
+        h = horario(base, agora)
         texto = _texto_do_lembrete(ctx.text, s, h[1] if h else [])
+        if dias and h and texto:
+            return self._cria(texto, proxima(h[0].hour, h[0].minute, dias, agora), dias)
         if not h:
             if texto:
                 return Resposta(f"Quando eu te lembro de {texto}?")
@@ -176,10 +203,13 @@ class Lembretes(Skill):
             return Resposta(PERGUNTA_O_QUE)
         return self._cria(texto, h[0])
 
-    def _cria(self, texto: str, quando: datetime) -> Resposta:
+    def _cria(self, texto: str, quando: datetime, dias: tuple[int, ...] | None = None) -> Resposta:
         if (quando - now()).days > 366:
             return Resposta("Os lembretes vão até um ano.")
-        criar(texto, quando)
+        criar(texto, quando, dias)
+        if dias:
+            dia, hora = falar_quando(quando, now()).split(" ", 1)
+            return Resposta(f"Vou te lembrar de {texto} {falar_dias(dias)} {hora}, a partir de {dia}.")
         return Resposta(f"Vou te lembrar de {texto} {falar_quando(quando, now())}.")
 
     def status(self):

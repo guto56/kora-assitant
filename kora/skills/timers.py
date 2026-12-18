@@ -15,9 +15,10 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from ..text import now
+from ..text import norm, now
 from . import Ctx, Resposta, Skill
 from .numeros import duracao, falar_duracao, falar_quando, horario, sem_duracao, texto_preparado
+from .repeticao import dias_do_pedido, falar_dias, nome_curto, proxima, tira_repeticao
 
 TIMER_W = r"(timer|timers|temporizador|temporizadores|cronometro|contagem regressiva)"
 ALARME_W = r"(alarme|alarmes|despertador|despertadores)"
@@ -81,8 +82,11 @@ def _lista(ctx: Ctx) -> list[dict[str, Any]]:
         except (TypeError, ValueError):
             continue
         if fim > agora - 1000:
+            repetir = item.get("repetir") or []
             out.append({"id": str(item.get("id") or ""), "nome": str(item.get("nome") or ""),
-                        "alarme": bool(item.get("alarme")), "fim": fim})
+                        "alarme": bool(item.get("alarme")), "fim": fim,
+                        "repetir": tuple(sorted({int(d) for d in repetir if str(d).isdigit() and int(d) < 7}))
+                        if isinstance(repetir, list) else ()})
     out.sort(key=lambda x: x["fim"])
     return out
 
@@ -125,17 +129,18 @@ def _consulta(itens: list[dict[str, Any]], so_alarme: bool | None) -> str:
 
 def _acha_por_nome(itens: list[dict[str, Any]], t: str) -> list[dict[str, Any]]:
     palavras = set(t.split())
-    achados = [i for i in itens if i["nome"] and set(i["nome"].split()) <= palavras]
+    achados = [i for i in itens if i["nome"] and set(norm(i["nome"]).split()) <= palavras]
     return achados
 
 
 class Timers(Skill):
     id = "timers"
     nome = "Timers e alarmes"
-    descricao = ("Vários timers ao mesmo tempo, com nome, e alarmes por horário. A caixinha conta o tempo e "
-                 "toca, mesmo sem internet, e eles continuam depois de recarregar a página.")
+    descricao = ("Vários timers ao mesmo tempo, com nome, e alarmes por horário, também repetindo (todo dia, "
+                 "de segunda a sexta). A caixinha conta o tempo e toca, mesmo sem internet, e eles continuam depois de recarregar a página.")
     exemplos = ["Kora, timer de 10 minutos", "Kora, timer do arroz de 15 minutos", "Kora, quanto falta no timer?",
-                "Kora, cancela o timer do arroz", "Kora, alarme para as 6 e meia", "Kora, me acorda amanhã às 7"]
+                "Kora, cancela o timer do arroz", "Kora, alarme para as 6 e meia", "Kora, me acorda amanhã às 7",
+                "Kora, alarme de segunda a sexta às 6 e meia"]
     ordem = 20
 
     def reconhece(self, ctx: Ctx) -> bool:
@@ -182,7 +187,8 @@ class Timers(Skill):
                 return Resposta("Não tem nenhum alarme." if so_alarme else "Não tem nenhum timer.")
             if _TODOS.search(t):
                 return self._cancela(alvo)
-            achados = _acha_por_nome(alvo, t)
+            dias = dias_do_pedido(t)
+            achados = _acha_por_nome(alvo, t) or [i for i in alvo if dias and i.get("repetir") == dias]
             if achados:
                 return self._cancela(achados)
             if len(alvo) == 1:
@@ -193,6 +199,12 @@ class Timers(Skill):
             return Resposta(f"Tem {len(alvo)} {'alarmes' if so_alarme else 'timers'}. Quer cancelar todos?")
 
         if tem_alarme and not tem_timer:
+            dias = dias_do_pedido(t)
+            if dias:      # "alarme de segunda a sexta às 7", "me acorda todo dia às 6"
+                h = horario(tira_repeticao(t), now())
+                if not h:
+                    return Resposta(PERGUNTA_ALARME)
+                return self._novo_alarme_repetido(h[0].hour, h[0].minute, dias)
             h = horario(t, now())
             if not h:
                 return Resposta(PERGUNTA_ALARME)
@@ -216,6 +228,14 @@ class Timers(Skill):
         acao = {"tipo": "timer", "id": uuid.uuid4().hex[:10], "nome": "", "alarme": True,
                 "fim": int(quando.timestamp() * 1000), "dur": 0}
         return Resposta(f"Alarme para {falar_quando(quando, now())}.", [acao])
+
+    def _novo_alarme_repetido(self, hora: int, minuto: int, dias: tuple[int, ...]) -> Resposta:
+        agora = now()
+        primeiro = proxima(hora, minuto, dias, agora)
+        acao = {"tipo": "timer", "id": uuid.uuid4().hex[:10], "nome": nome_curto(dias), "alarme": True,
+                "fim": int(primeiro.timestamp() * 1000), "dur": 0, "repetir": list(dias)}
+        dia, hora_falada = falar_quando(primeiro, agora).split(" ", 1)
+        return Resposta(f"Alarme {falar_dias(dias)} {hora_falada}, a partir de {dia}.", [acao])
 
     def _cancela(self, itens: list[dict[str, Any]]) -> Resposta:
         acao = {"tipo": "cancelar_timer", "ids": [i["id"] for i in itens]}

@@ -49,8 +49,8 @@ mudar os ajustes e conectar ou desconectar contas.
 | Skill | Exemplos | Precisa de |
 | --- | --- | --- |
 | Comandos rápidos | "Kora, para", "mais alto", "mais baixo", "volume 5", "repete" | nada, responde na hora |
-| Timers e alarmes | "timer do arroz de 15 minutos", "quanto falta no timer?", "cancela o timer", "alarme às 6 e meia" | nada: contam e tocam na caixinha, sem internet, e continuam depois de recarregar a página |
-| Lembretes | "me lembra às 18h de comprar pão", "daqui a 20 minutos me lembra de tirar o bolo", "quais são meus lembretes?", "cancela o lembrete do médico" | nada: ficam guardados no servidor (`.kora/`), tocam na caixinha na hora e continuam depois de reiniciar |
+| Timers e alarmes | "timer do arroz de 15 minutos", "quanto falta no timer?", "cancela o timer", "alarme às 6 e meia", "alarme de segunda a sexta às 7", "me acorda todo dia às 6" | nada: contam e tocam na caixinha, sem internet, e continuam depois de recarregar a página. Alarme que repete volta para o próximo dia marcado depois de tocar |
+| Lembretes | "me lembra às 18h de comprar pão", "daqui a 20 minutos me lembra de tirar o bolo", "me lembra todo dia às 8 de tomar o remédio", "quais são meus lembretes?", "cancela o lembrete do médico" | nada: ficam guardados no servidor (`.kora/`), tocam na caixinha na hora e continuam depois de reiniciar |
 | Listas | "coloca arroz e feijão na lista de compras", "o que tem na lista?", "tira o arroz da lista", "lista de tarefas" | nada: guardadas no servidor. Sem nome, é a lista de compras |
 | Clima | "como tá o tempo?", "vai chover amanhã?", "quantos graus em São Paulo?" | nada: Open-Meteo, grátis e sem conta. Cidade padrão Cuiabá, muda no menu ou em `KORA_CIDADE` |
 | Música (Spotify) | "toca Legião Urbana", "toca a playlist de rock", "pausa a música", "próxima", "que música é essa?" | botão **Conectar** e conta Premium |
@@ -354,6 +354,7 @@ python tests/test_alexa_locais.py  # contas, conversões, datas e feriados, sort
 python tests/test_alexa_web.py  # moedas, Wikipédia e notícias com os serviços simulados (sem internet)
 python tests/test_radio.py      # rádio (radio-browser simulado) e sons para dormir
 python tests/test_lembretes_listas.py  # lembretes (guardar, tocar na hora, reiniciar) e listas
+python tests/test_repetir.py   # alarmes e lembretes que repetem (todo dia, dias úteis, toda segunda...)
 python tests/test_musica.py     # Spotify simulado: login PKCE, tocar, pausar, sem aparelho, sem Premium
 python tests/test_bomdia_agenda.py  # rotina de bom dia e Google Agenda simulados
 python tests/test_casa_login.py # Home Assistant simulado: Conectar, login, renovar e desconectar
