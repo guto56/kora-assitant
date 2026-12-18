@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from .. import config
+from .. import config, rede
 from ..text import now
 from . import INDISPONIVEL, Ajuste, Ctx, Resposta, Skill
 from .oauth import Tokens, novo_login, volta_do_login
@@ -32,7 +32,7 @@ ESCOPO = "https://www.googleapis.com/auth/calendar.readonly"
 NAO_CONECTADA = "A Google Agenda ainda não está conectada. Dá pra conectar no menu Skills."
 FALHOU = "Não consegui ver a agenda agora."
 
-_http = httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0))
+_http = rede.cliente(timeout=httpx.Timeout(6.0, connect=4.0))  # TLS compartilhado (kora/rede.py)
 tokens = Tokens("google.json")
 
 _DIA = r"(hoje|pra hoje|amanha|pra amanha|depois de amanha)"

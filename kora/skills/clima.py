@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from . import Ajuste, Ctx, Resposta, Skill
+from .. import rede
 
 log = logging.getLogger("kora.clima")
 
@@ -22,7 +23,7 @@ CACHE_S = 600            # previsão guardada por 10 min: a segunda pergunta sai
 
 FALHOU = "Não consegui ver o clima agora."
 
-_http = httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=3.0))
+_http = rede.cliente(timeout=httpx.Timeout(4.0, connect=3.0))  # TLS compartilhado (kora/rede.py)
 
 # Códigos WMO que o Open-Meteo usa.
 WMO = {

@@ -21,6 +21,7 @@ import httpx
 
 from ..integrations.homeassistant import DOMAIN_HINTS, OFF_RE, ON_RE, QUERY_RE, ha
 from . import Ajuste, Ctx, Resposta, Skill
+from .. import rede
 from .oauth import Tokens, novo_login, volta_do_login
 
 log = logging.getLogger("kora.casa")
@@ -28,7 +29,7 @@ log = logging.getLogger("kora.casa")
 NAO_CONECTADA = "A casa ainda não está conectada. Dá pra conectar no menu Skills."
 SEM_ENDERECO = "Digite o endereço da sua casa (ex.: http://homeassistant.local:8123)."
 
-_http = httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0))
+_http = rede.cliente(timeout=httpx.Timeout(8.0, connect=4.0))  # TLS compartilhado (kora/rede.py)
 tokens = Tokens("homeassistant.json")
 
 
