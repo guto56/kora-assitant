@@ -89,9 +89,9 @@ def test_cria_timer() -> None:
 
 def test_timer_sem_duracao_pergunta_e_entende_resposta() -> None:
     r = rota("coloca um timer")
-    assert r.reply == "De quanto tempo é o timer?" and not r.acoes
+    assert r.reply == "De quanto tempo é o timer?" and not r.acoes, r
     r = rota("dez minutos", history=[{"role": "assistant", "content": r.reply}])
-    assert r.acoes and r.acoes[0]["dur"] == 600
+    assert r.acoes and r.acoes[0]["dur"] == 600, r
 
 
 def test_alarme() -> None:
@@ -99,10 +99,11 @@ def test_alarme() -> None:
     a = r.acoes[0]
     assert a["alarme"] and r.reply.startswith("Alarme para"), r
     quando = datetime.fromtimestamp(a["fim"] / 1000, TZ)
-    assert (quando.hour, quando.minute) == (6, 30)
+    assert (quando.hour, quando.minute) == (6, 30), quando
     r = rota("me acorda amanhã às 7")
-    assert r.acoes and r.acoes[0]["alarme"]
-    assert rota("coloca um alarme").reply == "Para que horas é o alarme?"
+    assert r.acoes and r.acoes[0]["alarme"], r
+    r = rota("coloca um alarme")
+    assert r.reply == "Para que horas é o alarme?", r
 
 
 def test_quanto_falta_e_cancelar() -> None:
