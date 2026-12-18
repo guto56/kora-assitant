@@ -9,7 +9,7 @@
     --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e8eaf0; --muted: #8a92a6;
     --led: #3a3f4b; --vol: .8;
     --idle: #2a3550; --armed: #2fd3ff; --capturing: #2fd3ff; --thinking: #7b6cff; --speaking: #39e6b0;
-    --muted-led: #ff4d5e; --error: #ff9b3d; --ringing: #ffb020;
+    --muted-led: #ff4d5e; --error: #ff9b3d; --ringing: #ffb020; --live: #ff5fd2;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -67,6 +67,9 @@
   body[data-state="speaking"] .ring { border-color: var(--speaking); box-shadow: 0 0 30px var(--speaking); animation: breathe .7s ease-in-out infinite; }
   body[data-state="muted"] .ring { border-color: var(--muted-led); box-shadow: 0 0 20px var(--muted-led); }
   body[data-state="error"] .ring { border-color: var(--error); }
+  body[data-state="live"] .ring { border-color: var(--live); box-shadow: 0 0 28px var(--live); animation: breathe 2s ease-in-out infinite; }
+  body.live[data-state="capturing"] .ring, body.live[data-state="speaking"] .ring { box-shadow: 0 0 34px var(--live); }
+  body[data-state="live"] .status { color: var(--live); font-variant-numeric: tabular-nums; }
   body[data-state="ringing"] .ring { border-color: var(--ringing); box-shadow: 0 0 36px var(--ringing); animation: breathe .5s ease-in-out infinite; }
   .timers { list-style: none; margin: 0; padding: 0; width: 280px; display: grid; gap: 6px; }
   .timers li { display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 13.5px; }
@@ -167,8 +170,8 @@
         <label>Bipes
           <select id="soundSel"><option value="on">ligados</option><option value="off">desligados</option></select>
         </label>
-        <label>Continuar ouvindo (modo conversa)
-          <a href="/skills#conversa">ajuste no menu Skills</a>
+        <label>Continuar ouvindo
+          <select id="followSel"><option value="question">quando ela perguntar</option><option value="always">sempre</option><option value="never">nunca</option></select>
         </label>
         <label>Aprender o “Kora” com o uso
           <select id="aprendSel"><option value="chrome">sim, com o Chrome conferindo</option><option value="nuvem">sim, só pela transcrição</option><option value="off">não guardar nada</option></select>

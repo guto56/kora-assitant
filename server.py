@@ -386,7 +386,7 @@ class FalaRequest(BaseModel):
     estado: dict[str, Any] = {}
 
 
-async def falar_so(texto: str, req: FalaRequest, emit) -> None:
+async def falar_so(texto: str, req: FalaRequest, emit, rota: str = "lembrete") -> None:
     """Fala uma frase pronta (lembrete), no mesmo NDJSON dos pedidos, sem passar pelo roteador."""
     t0 = time.perf_counter()
     timings: dict[str, float] = {}
@@ -404,7 +404,7 @@ async def falar_so(texto: str, req: FalaRequest, emit) -> None:
         if pump:
             await pump
     timings["total"] = round((time.perf_counter() - t0) * 1000)
-    emit({"t": "done", "reply": texto, "route": "lembrete", "ms": timings})
+    emit({"t": "done", "reply": texto, "route": rota, "ms": timings})
 
 
 async def ndjson_de(coro_fn) -> AsyncIterator[str]:
@@ -575,6 +575,15 @@ async def lembrete_tocar(lembrete_id: str, req: FalaRequest):
     if item:
         log.info("lembrete entregue: %s", item["texto"][:80])
     return StreamingResponse(ndjson_de(lambda emit: falar_so(texto, req, emit)), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/conversa/fim")
+async def conversa_fim(req: FalaRequest):
+    """A caixinha avisa que os 3 minutos do modo conversa acabaram: a Kora fala uma frase curta."""
+    from kora.skills import conversa
+    return StreamingResponse(ndjson_de(lambda emit: falar_so(conversa.FIM_TEMPO, req, emit, "conversa")),
+                             media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 

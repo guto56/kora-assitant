@@ -23,6 +23,8 @@
 
   const ARM_MS = 6000;          // "Kora" sozinho: espera o comando por 6 s
   const FOLLOW_UP_MS = 6000;    // depois de uma pergunta da Kora, responde sem dizer "Kora"
+  const LIVE_MS = 180000;       // modo conversa: no máximo 3 minutos
+  const LIVE_ECHO_MS = 350;     // no modo conversa, espera a própria voz sumir antes de ouvir de novo
   const MAX_CAPTURE_MS = 28000; // a nuvem aceita até 30 s
   const ONLY_WAKE_MS = 1300;
   const WAKE_PREROLL_MS = 2000;  // áudio antes do disparo do modelo que vai junto para a nuvem    // fala curta sem nada depois de "Kora" = só chamou
@@ -48,6 +50,8 @@
     health: null,
     capture: null,           // {from, hint, wakeKey, noWake, t}
     armedUntil: 0, followUpUntil: 0,
+    liveUntil: 0,            // modo conversa (live): até quando ouve sem "Kora"
+    liveEnd: false,          // os 3 minutos acabaram: avisa assim que estiver quieta
     lastSeg: null,           // último trecho de fala {start, end, at}
     turn: null,              // pedido em andamento
     lastReply: "",
@@ -77,7 +81,7 @@
 
   const LABELS = {
     ringing: "Tocando: diga “Kora, para” ou aperte o botão",
-    off: "Desligada", boot: "Ligando…", idle: "Diga “Kora”", armed: "Pode falar…", followup: "Pode responder…",
+    off: "Desligada", boot: "Ligando…", idle: "Diga “Kora”", armed: "Pode falar…", followup: "Pode responder…", live: "Modo conversa: pode falar",
     capturing: "Ouvindo…", thinking: "Pensando…", speaking: "Falando…", muted: "Microfone desligado", error: "Erro",
     offline: "Sem conexão com o servidor, tentando de novo…", locked: "Toque em qualquer lugar para liberar o som",
   };
@@ -92,6 +96,7 @@
     if (S.turn) return "thinking";
     if (Date.now() < S.armedUntil) return "armed";
     if (Date.now() < S.followUpUntil) return "followup";
+    if (liveOn()) return "live";
     return "idle";
   }
   function render() {
@@ -99,7 +104,9 @@
     document.body.dataset.state = st;
     $("status").textContent = st === "error" ? S.error
       : st === "ringing" ? `${timers.ringing().map(Timers.label).join(", ")}: diga “Kora, para” ou aperte o botão`
+      : st === "live" ? `${LABELS.live} · ${liveLeft()}`
       : LABELS[st];
+    document.body.classList.toggle("live", liveOn());
     $("power").textContent = S.wantOn ? "Desligar" : "Ligar a Kora";
     renderTimers();
   }
@@ -168,6 +175,7 @@
       timers: timers.running().map(({ id, nome, alarme, fim }) => ({ id, nome, alarme, fim })),
       tocando: timers.ringing().length > 0,
       falando: !!(S.speaker && S.speaker.speaking),
+      conversa: liveOn(),
     };
   }
 
@@ -182,6 +190,14 @@
       if (S.speaker) S.speaker.stop();
     } else if (ev.tipo === "volume") {
       setVolume(ev.valor != null ? +ev.valor : settings.volume + (+ev.delta || 0));
+    } else if (ev.tipo === "conversa") {
+      if (ev.ligar) {
+        S.liveUntil = Date.now() + (+ev.segundos || LIVE_MS / 1000) * 1000;
+        S.liveEnd = false;
+        log(`Modo conversa ligado: ouvindo sem “Kora” por ${Math.round((S.liveUntil - Date.now()) / 60000)} minutos.`);
+      } else {
+        stopLive("encerrado por voz");
+      }
     }
     render();
   }
@@ -266,6 +282,7 @@
     if (S.mic && S.mic.stream) S.mic.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
     if (S.ctx) { S.ctx.onstatechange = null; S.ctx.close().catch(() => {}); }
     Object.assign(S, { on: false, ctx: null, mic: null, speaker: null, capture: null, armedUntil: 0, followUpUntil: 0,
+                       liveUntil: 0, liveEnd: false,
                        queue: [], soundLocked: false, wake: null, wakeQueue: [], wakeAudio: null });
   }
 
@@ -437,10 +454,11 @@
   function onSpeechStart(ev) {
     if (S.capture || !S.on) return;
     const now = Date.now();
-    const open = now < S.armedUntil || (now < S.followUpUntil && !S.speaker.speaking);
+    const quiet = !S.speaker.speaking && !S.turn && now - S.speakingEndedAt > LIVE_ECHO_MS;
+    const open = now < S.armedUntil || (now < S.followUpUntil && !S.speaker.speaking) || (liveOn() && quiet);
     if (open) {
-      // já chamaram a Kora (ou ela perguntou algo): esta fala é o comando
-      const conversa = now >= S.armedUntil;   // modo conversa: ninguém disse "Kora"
+      // já chamaram a Kora, ela perguntou algo ou o modo conversa está ligado: esta fala é o comando
+      const conversa = now >= S.armedUntil;   // ninguém disse "Kora": a nuvem descarta silêncio e ruído
       const wakeAudio = now < S.armedUntil ? S.wakeAudio : null;
       const wakeMeta = wakeAudio ? S.wakeMeta : null;
       S.armedUntil = 0; S.followUpUntil = 0; S.wakeAudio = null; S.wakeMeta = null;
@@ -617,7 +635,11 @@
   function localIntent(text) {
     const n = norm(text);
     if (!n) return false;
-    if (STOP_RE.test(n)) { interrupt(); stopRinging(); log("Parado por voz."); return true; }
+    if (STOP_RE.test(n)) {
+      interrupt(); stopRinging(); log("Parado por voz.");
+      if (liveOn()) stopLive("encerrado por voz");
+      return true;
+    }
     let m = n.match(/^(?:volume|volume no|volume em|volume para) (\d{1,3})$/);
     if (m) { setVolume(+m[1] <= 10 ? +m[1] / 10 : +m[1] / 100); return true; }
     if (/^(aumenta|sobe|aumentar)( o)? (volume|som)$|^mais alto$/.test(n)) { setVolume(settings.volume + 0.2); return true; }
@@ -700,7 +722,7 @@
     const now = Date.now();
     if (now - S.lastWakeAt < 4000) return;                                 // o modelo acordou: não perdeu
     if (S.capture || S.turn || S.speaker.speaking || now - S.speakingEndedAt < 1500) return;
-    if (now < S.armedUntil || now < S.followUpUntil) return;
+    if (now < S.armedUntil || now < S.followUpUntil || liveOn()) return;
     const seg = S.seg.active ? null : S.lastSeg;
     if (!seg || now - seg.at > 3000) return;                               // não sei onde está o áudio
     const end = Math.min(seg.end, seg.start + Math.round(2500 / FRAME_MS)); // o "Kora" está no começo
@@ -886,21 +908,41 @@
     if (!on) {
       S.speakingEndedAt = Date.now();
       const asked = /\?\s*$/.test(S.lastReply);
-      const conv = conversaCfg();
-      if (conv.ativa && (conv.quando === "sempre" || asked)) {
-        S.followUpUntil = Date.now() + conv.ms;
-        setTimeout(render, conv.ms + 50);
+      // como sempre foi: depois de uma pergunta da Kora, dá para responder sem "Kora" (Ajustes)
+      if (!liveOn() && (settings.followUp === "always" || (settings.followUp === "question" && asked))) {
+        S.followUpUntil = Date.now() + FOLLOW_UP_MS;
+        setTimeout(render, FOLLOW_UP_MS + 50);
       }
       S.speaker.duck(false);
     }
     render();
   }
 
-  /** Modo conversa (menu Skills): depois de responder, continua ouvindo uns segundos sem "Kora". */
-  function conversaCfg() {
-    const c = S.health && S.health.skills && S.health.skills.conversa;
-    if (!c) return { ativa: true, quando: "pergunta", ms: FOLLOW_UP_MS };   // servidor antigo: como antes
-    return { ativa: !!c.ativa, quando: c.quando, ms: (+c.segundos || 6) * 1000 };
+  /* ---------------------------------------------------------------- modo conversa (live) */
+  // "Kora, modo conversa": por até 3 minutos ouve sem o nome. O VAD corta os turnos e a nuvem
+  // descarta silêncio, ruído e o que não entender. "Encerra a conversa" ou "para" desliga.
+  function liveOn() { return S.liveUntil > 0 && Date.now() < S.liveUntil; }
+  function liveLeft() {
+    const s = Math.max(0, Math.ceil((S.liveUntil - Date.now()) / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+  function stopLive(why) {
+    if (!S.liveUntil) return;
+    S.liveUntil = 0;
+    S.liveEnd = false;
+    log(`Modo conversa ${why}.`);
+    render();
+  }
+  function liveTick() {
+    if (S.liveUntil && Date.now() >= S.liveUntil) { S.liveUntil = 0; S.liveEnd = true; render(); }
+    const skill = S.health && S.health.skills && S.health.skills.conversa;
+    if (liveOn() && skill && !skill.ativa) stopLive("desligado no menu Skills");
+    // acabou o tempo: espera ela ficar quieta e avisa numa frase curta
+    if (!S.liveEnd || !S.on || !S.speaker) return;
+    if (S.capture || S.turn || S.speaker.speaking || S.lembrete || timers.ringing().length) return;
+    S.liveEnd = false;
+    log("Modo conversa: deu 3 minutos, voltei ao normal.");
+    send({}, "/api/conversa/fim", "(fim do modo conversa)", performance.now());
   }
 
   /* ---------------------------------------------------------------- botões físicos */
@@ -981,6 +1023,7 @@
     });
     bind("endSel", "endSilence", () => S.seg && S.seg.configure({ endSilenceMs: +settings.endSilence }));
     bind("soundSel", "wakeSound");
+    bind("followSel", "followUp");
     bind("aprendSel", "aprender", () => { if (S.on) { Ear.stop(); Ear.start(); } });
     $("aprendTreinar").onclick = (e) => aprenderAcao(e.target, async () => {
       const j = await (await fetch("/api/aprender/treinar", { method: "POST" })).json();
@@ -1017,6 +1060,7 @@
   $("volLabel").textContent = Math.round(settings.volume * 10);
   document.documentElement.style.setProperty("--vol", settings.volume);
   setInterval(render, 500);
+  setInterval(liveTick, 1000);
   setInterval(timerTick, 250);
   render();
   loadHealth();
