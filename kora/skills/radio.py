@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from ..text import norm
+from .. import rede
 from . import Ajuste, Ctx, Resposta, Skill, restaura
 from .numeros import duracao, falar_duracao, sem_duracao
 
@@ -36,7 +37,7 @@ SOM_PADRAO_S = 3600          # som para dormir sem tempo dito: 1 hora, como a Al
 FALHOU = "Não consegui procurar rádios agora."
 _CODECS = {"MP3", "AAC", "AAC+", "OGG", "OPUS", "FLAC"}   # o que o Chrome toca sem nada extra
 
-_http = httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=3.0), follow_redirects=True,
+_http = rede.cliente(timeout=httpx.Timeout(4.0, connect=3.0), follow_redirects=True,
                           headers={"User-Agent": "Kora/1.0 (assistente de voz caseiro)"})
 _cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 

@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 import httpx
 
 from ..text import norm
+from .. import rede
 from . import Ajuste, Ctx, Resposta, Skill, get
 
 log = logging.getLogger("kora.noticias")
@@ -26,7 +27,7 @@ CACHE_S = 600
 MAX_BYTES = 2_000_000
 FALHOU = "Não consegui pegar as notícias agora."
 
-_http = httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=3.0), follow_redirects=True,
+_http = rede.cliente(timeout=httpx.Timeout(4.0, connect=3.0), follow_redirects=True,
                           headers={"User-Agent": "Kora/1.0 (assistente de voz caseiro)"})
 _cache: dict[str, tuple[float, list[str]]] = {}
 

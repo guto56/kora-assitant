@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from .. import rede
 from . import Ctx, Resposta, Skill, get
 from .contas import numero, prepara
 
@@ -22,7 +23,7 @@ API = "https://economia.awesomeapi.com.br/json/last/"
 CACHE_S = 60
 FALHOU = "Não consegui ver a cotação agora."
 
-_http = httpx.AsyncClient(timeout=httpx.Timeout(3.5, connect=2.5), headers={"User-Agent": "Kora/1.0 (assistente de voz)"})
+_http = rede.cliente(timeout=httpx.Timeout(3.5, connect=2.5), headers={"User-Agent": "Kora/1.0 (assistente de voz)"})
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 # formas faladas -> (código na AwesomeAPI, nome com artigo, singular, plural, feminino)
