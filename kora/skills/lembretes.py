@@ -16,7 +16,8 @@ from typing import Any
 from .. import config, dados
 from ..text import now
 from . import Ctx, Resposta, Skill, restaura
-from .numeros import falar_quando, horario, texto_preparado
+from .numeros import (data_invalida, dia_sem_hora, falar_quando, horario, horario_invalido, onde_esta_a_hora,
+                      texto_preparado)
 from .repeticao import dias_do_pedido, falar_dias, proxima, tira_repeticao
 
 ARQUIVO = "lembretes.json"
@@ -24,7 +25,9 @@ ATRASO_S = 600          # tocou mais de 10 min depois da hora (servidor ou pági
 
 PERGUNTA_O_QUE = "Do que eu te lembro?"
 JA_PASSOU = "Esse horário já passou."
+NAO_EXISTE = "Esse horário não existe."
 _PERGUNTA_QUANDO = re.compile(r"(?:^|\. )Quando eu te lembro de (.+)\?$")
+_PERGUNTA_HORA = re.compile(r"(?:^|\. )A que horas (.+?) eu te lembro de (.+)\?$")   # "A que horas amanhã eu te lembro de…?"
 
 _LEMBRA = re.compile(r"\b(me lembra|me lembre|me lembrar|lembra me|lembre me|lembrete|lembretes|me recorda)\b")
 _CONSULTA = re.compile(r"\b(quais (sao )?(os )?(meus )?lembretes|(tem|tenho|ha) (algum |alguns )?lembretes?|"
@@ -160,11 +163,16 @@ class Lembretes(Skill):
         agora = now()
 
         # respostas às perguntas da própria Kora
-        m = _PERGUNTA_QUANDO.match(ultima)
+        m = _PERGUNTA_QUANDO.search(ultima)   # também depois de "Esse horário já passou. "
         if m and not _LEMBRA.search(t):
             h = horario(ctx.text, agora, noite_se_passou=True)
             if h:
                 return self._cria(m.group(1), h[0])
+        m = _PERGUNTA_HORA.search(ultima)
+        if m and not _LEMBRA.search(t):
+            h = horario(f"{m.group(1)} {ctx.text}", agora, noite_se_passou=True)
+            if h:
+                return self._cria(m.group(2), h[0])
         if ultima.startswith(PERGUNTA_O_QUE) and _pendente and not _LEMBRA.search(t):
             if time.time() - _pendente.get("ts", 0) < 300:
                 quando = _pendente.pop("quando")
@@ -204,10 +212,21 @@ class Lembretes(Skill):
         base = tira_repeticao(ctx.text) if dias else ctx.text     # "todo dia" não é o assunto nem a hora
         s = texto_preparado(base)
         h = horario(base, agora, noite_se_passou=not dias)       # "todo dia às 8" é 8 da manhã
-        texto = _texto_do_lembrete(ctx.text, s, h[1] if h else [])
+        data_ruim = None if h else data_invalida(base)
+        invalido = None if h else data_ruim or horario_invalido(base)
+        tirar = h[1] if h else [x for x in (invalido, invalido and onde_esta_a_hora(base)) if x]
+        texto = _texto_do_lembrete(ctx.text, s, tirar)
+        if invalido:   # "me lembra às 25 horas de dormir", "no dia 30 de fevereiro"
+            aviso = "Essa data não existe." if data_ruim else NAO_EXISTE
+            return Resposta(f"{aviso} Quando eu te lembro de {texto}?" if texto else f"{aviso} Do que e quando eu te lembro?")
         if dias and h and texto:
             return self._cria(texto, proxima(h[0].hour, h[0].minute, dias, agora), dias)
         if not h:
+            dia = None if dias else dia_sem_hora(base)
+            if dia:   # "me lembra amanhã de ligar pro médico": falta só a hora
+                sem_dia = _texto_do_lembrete(ctx.text, s, [dia[0]])
+                if sem_dia:
+                    return Resposta(f"A que horas {dia[1]} eu te lembro de {sem_dia}?")
             if texto:
                 return Resposta(f"Quando eu te lembro de {texto}?")
             return Resposta("Do que e quando eu te lembro? Por exemplo: me lembra às 18h de comprar pão.")

@@ -371,7 +371,7 @@ def conversao(texto: str) -> str | None:
     (ua, na, _), (ub, nb, _) = achados
     if ua[3] != ub[3] or ua is ub and ua[1] == ub[1]:
         return None
-    if re.match(r"^(?:\w+ )?quant[oa]s?\b", s) or s.startswith(("quant", "me diz quant", "sabe quant")):
+    if na is None and (re.match(r"^(?:\w+ )?quant[oa]s?\b", s) or s.startswith(("quant", "me diz quant", "sabe quant"))):
         origem, n, destino = ub, (nb if nb is not None else 1.0), ua      # "quantos cm tem 1 metro"
     elif na is not None:
         origem, n, destino = ua, na, ub                                   # "10 km em milhas"

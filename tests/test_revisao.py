@@ -259,6 +259,79 @@ def test_logo_depois_de_ligar_o_computador_a_casa_carrega() -> None:
         _time.monotonic = original
 
 
+def test_horas_que_nao_existem_e_daqui_a_zero() -> None:
+    base = datetime(2026, 12, 17, 10, 0, tzinfo=TZ)
+    assert quando("daqui a 0 minutos", base) is None          # não é "à 0 hora" (meia-noite)
+    assert quando("às 24 horas", base) == (18, 0, 0)          # 24 horas é meia-noite
+    assert quando("às 25 horas", base) is None
+    dados.gravar("lembretes.json", [])
+    r = fala("me lembra daqui a 0 minutos de beber água")
+    assert "meia-noite" not in r and lembretes.todos() == [], (r, lembretes.todos())
+    r = fala("me lembra às 25 horas de dormir")
+    assert r == "Esse horário não existe. Quando eu te lembro de dormir?", r
+    r2 = fala("às 22 horas", [{"role": "assistant", "content": r}])
+    assert r2.startswith("Vou te lembrar de dormir "), r2
+    r = fala("alarme às 7 e 70")
+    assert r == "Esse horário não existe. Para que horas é o alarme?", r
+    dados.gravar("lembretes.json", [])
+
+
+def test_datas_ditas_de_outros_jeitos() -> None:
+    from datetime import timedelta
+
+    from kora.text import data_extenso
+    hoje = lembretes.now()
+    r = fala("que dia da semana foi 7 de outubro de 1999")
+    assert r == "7 de outubro de 1999 caiu numa quinta-feira.", r
+    r = fala("que dia da semana cai 31 de fevereiro")
+    assert r == "Essa data não existe.", r
+    r = fala("que dia da semana cai 29 de fevereiro")
+    assert r.startswith("29 de fevereiro de 2028 cai numa ") or "2028" in r or hoje.year % 4 == 0, r
+    r = fala("que dia é amanhã")
+    assert r == f"Amanhã é {data_extenso(hoje + timedelta(days=1))}.", r
+    r = fala("que dia foi ontem")
+    assert r == f"Ontem foi {data_extenso(hoje - timedelta(days=1))}.", r
+    r = fala("que dia da semana é amanhã")
+    assert r == f"Amanhã é {data_extenso(hoje + timedelta(days=1)).split(',')[0]}.", r
+
+
+def test_conversao_sorteio_e_nome_do_timer() -> None:
+    assert fala("quanto é 5 libras em quilos") == "5 libras são 2,27 quilos."
+    assert fala("quanto é 10 milhas em quilômetros") == "10 milhas são 16,09 quilômetros."
+    assert fala("quantos centímetros tem um metro") == "1 metro tem 100 centímetros."
+    assert fala("quantas libras tem 2 quilos") == "2 quilos tem 4,41 libras."
+    for _ in range(10):
+        r = fala("sorteia um nome entre ana, bruno e carlos")
+        assert r in ("Ana.", "Bruno.", "Carlos."), r
+    r = asyncio.run(router.route("timer de 5 minutos para o arroz", [], {}))
+    assert r.acoes and r.acoes[0]["nome"] == "arroz", r
+
+
+def test_lembrete_no_dia_do_mes() -> None:
+    dados.gravar("lembretes.json", [])
+    hoje = lembretes.now()
+    import calendar
+    alvo = hoje.day + 10 if hoje.day + 10 <= calendar.monthrange(hoje.year, hoje.month)[1] else 5
+    r = fala(f"me lembra no dia {alvo} às 10 de comprar presente")
+    assert r.startswith("Vou te lembrar de comprar presente "), r
+    item = lembretes.todos()[0]
+    q = datetime.fromtimestamp(item["quando"] / 1000, TZ)
+    assert (q.day, q.hour) == (alvo, 10) and q > hoje, q
+    assert "/" not in r, r
+    r = fala("me lembra no dia 30 de fevereiro às 9 de pagar")
+    assert "30 de fevereiro" not in r or "não existe" in r, r
+    dados.gravar("lembretes.json", [])
+
+
+def test_lembrete_com_dia_e_sem_hora_pergunta_a_hora() -> None:
+    dados.gravar("lembretes.json", [])
+    r = fala("me lembra amanhã de ligar pro médico")
+    assert r == "A que horas amanhã eu te lembro de ligar pro médico?", r
+    r2 = fala("às 9", [{"role": "assistant", "content": r}])
+    assert r2 == "Vou te lembrar de ligar pro médico amanhã às 9 horas.", r2
+    dados.gravar("lembretes.json", [])
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):
