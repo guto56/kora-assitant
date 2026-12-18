@@ -24,17 +24,32 @@ Só o `kora.onnx` é treinado aqui. Treinar é ensinar a diferença entre "Kora"
 
 ## De onde vêm as vozes
 
-Tudo sintético, gerado no seu computador, nada baixado:
+Tudo sintético, gerado no seu computador. As vozes neurais são baixadas uma vez (arquivos abertos do
+GitHub, sem conta) por `python wakeword/baixar_vozes.py` para `wakeword/dados/vozes/` (fora do git):
 
-- **espeak-ng** em português (BR e PT), espanhol e inglês, com ~100 variações de voz
-- **MBROLA** br1 a br4, se estiver instalado (soa mais natural que o espeak)
+- **Kokoro** (Apache-2.0): 54 vozes prontas. Cada fala usa uma **mistura aleatória de 1 a 3 delas**,
+  o que dá um "falante" novo a cada fala, sempre com a pronúncia do português do Brasil (às vezes com
+  pronúncia de inglês ou espanhol, para ter sotaque) e velocidade variada.
+- **Piper**: 9 vozes de várias línguas (português, inglês com 904 falantes, holandês, polonês, alemão,
+  espanhol, catalão, inglês britânico, francês) falando "Kora" com os fonemas do português: sotaques diferentes.
+- **espeak-ng** e **MBROLA** br1 a br4, se estiverem instalados (opcional; ~100 variações de voz).
 - cada fala passa por mudança de tom, velocidade e "tamanho de garganta", eco de sala de vários tamanhos,
   ruído (ventilador, TV, conversa de fundo, música, chiado), filtro de microfone e volume variado
-- negativos: palavras parecidas com "Kora", frases comuns e comandos, "Ko…" cortado, só ruído
+- positivos: "Kora" sozinho, com pontuação diferente (pergunta, chamado), "ei Kora" e "Kora, que horas são"
+  dito de uma vez pela mesma voz
+- negativos: palavras parecidas com "Kora" (agora, cara, hora, coral, Laura, Dora, corra, coração, Korea,
+  cola, gola, bora, "o cara", "agora não"…), frases comuns e comandos, "Ko…" cortado, só ruído
 
-As vozes de teste (14 variações do espeak + MBROLA br4) **nunca** entram no treino, então os números
-abaixo medem vozes que o modelo não conhece. Mas são vozes sintéticas: com gente de verdade o resultado
-muda (normalmente para pior no começo). Por isso a página `/gravar`.
+Licença de cada voz: [LICENCAS-VOZES.md](LICENCAS-VOZES.md).
+
+**Dois conjuntos de teste, com vozes que nunca entram no treino:**
+- **espeak/MBROLA:** 14 variações do espeak-ng e a voz MBROLA br4 (o mesmo teste de antes, para comparar);
+- **neural:** misturas do Kokoro feitas só com 9 vozes reservadas (pm_santa, ef_dora, im_nicola, bf_emma,
+  am_michael, af_sky, hf_beta, jm_kumo, zf_xiaoyi), a voz Piper fr-siwis inteira e os falantes 800 a 903
+  da LibriTTS.
+
+Os dois têm tamanho fixo e são gerados uma vez só, para todo modelo ser medido nas mesmas falas.
+Mas são vozes sintéticas: com gente de verdade o resultado muda. Por isso a página `/gravar`.
 
 ## Números do modelo atual
 

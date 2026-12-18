@@ -165,8 +165,10 @@ def _jobs(split: str, q: dict, rng: random.Random, plano: dict, pn: V.Plano | No
     pesos = [mistura[f] for f in fontes]
     frases_todas = F.FRASES + F.frases_geradas(4000, random.Random(rng.randrange(1 << 30)))
 
-    def voz():
-        fonte = rng.choices(fontes, weights=pesos)[0]
+    def voz(grupo=""):
+        # frases longas custam caro no Kokoro/Piper: metade delas sai do espeak (se tiver)
+        p = [w * (2.0 if (grupo == "fra" and f == "espeak" and split == "treino") else 1.0) for f, w in zip(fontes, pesos)]
+        fonte = rng.choices(fontes, weights=p)[0]
         if fonte == "espeak":
             nome, en = sortear_voz(rng, pv)
             return fonte, {"voz": nome, "vel": rng.randint(110, 215), "tom": rng.randint(15, 85)}, en
@@ -186,7 +188,7 @@ def _jobs(split: str, q: dict, rng: random.Random, plano: dict, pn: V.Plano | No
         fonte, o, _en = voz()
         out["par"].append((fonte, rng.choice(F.PARECIDAS_FRASE).format(w=rng.choice(F.PARECIDAS)), o, None))
     for _ in range(q["fra"]):
-        fonte, o, _en = voz()
+        fonte, o, _en = voz("fra")
         out["fra"].append((fonte, rng.choice(frases_todas), o, None))
     for _ in range(q["cmd"]):
         fonte, o, _en = voz()
@@ -195,20 +197,29 @@ def _jobs(split: str, q: dict, rng: random.Random, plano: dict, pn: V.Plano | No
 
 
 def _sintetizar_tudo(jobs: list, procs: int, pasta: str) -> list:
-    """Roda a síntese em paralelo (no Linux, em `procs` processos; no Mac, num só, que é mais seguro)."""
-    ctx = _contexto(procs)
+    """Roda a síntese em `procs` processos em paralelo (cada um carrega as vozes uma vez)."""
+    ctx = _contexto(procs, precisa_fork=False)
     if ctx is None:
         V.iniciar(pasta, 0)
         return [V.sintetizar(j) for j in jobs]
+    out, t0 = [], time.time()
     with ctx.Pool(procs, initializer=V.iniciar, initargs=(pasta, 1)) as pool:
-        return list(pool.imap(V.sintetizar, jobs, chunksize=4))
+        for i, r in enumerate(pool.imap(V.sintetizar, jobs, chunksize=4), 1):
+            out.append(r)
+            if i % max(1, len(jobs) // 10) == 0:
+                log(f"  {i}/{len(jobs)} falas ({time.time() - t0:.0f} s)")
+    return out
 
 
-def _contexto(procs: int):
+def _contexto(procs: int, precisa_fork: bool = True):
+    """No Linux, fork (os processos herdam as falas já carregadas). No Mac o fork não é seguro: a síntese
+    usa spawn (cada processo só recebe o texto) e as features rodam num processo só."""
     import multiprocessing as mp
-    if procs <= 1 or not sys.platform.startswith("linux"):
+    if procs <= 1:
         return None
-    return mp.get_context("fork")
+    if sys.platform.startswith("linux"):
+        return mp.get_context("fork")
+    return None if precisa_fork else mp.get_context("spawn")
 
 
 def gerar_vozes(args):
@@ -238,20 +249,30 @@ def gerar_vozes(args):
                                                      "piper": 0.4 if pn.tem("piper", "teste") else 0.0})
     conjuntos["val"] = (dict(pos=max(300, args.n_pos // 8), par=max(300, args.n_par // 8), fra=max(200, args.n_fra // 8), cmd=60), mist_treino)
     conjuntos["treino"] = (dict(pos=args.n_pos, par=args.n_par, fra=args.n_fra, cmd=600), mist_treino)
+    if args.acrescentar:
+        # só junta mais falas ao treino que já existe (ex.: mais espeak, que é rápido de gerar)
+        conjuntos = {"treino": conjuntos["treino"]}
     for split, (q, mistura) in conjuntos.items():
         destino = DADOS / f"vozes_{split}.pkl"
+        antes = None
+        if args.acrescentar and destino.exists():
+            with open(destino, "rb") as fh:
+                antes = pickle.load(fh)
         if split.startswith("teste") and destino.exists() and not args.refazer_teste:
             log(f"{split}: já existe (teste fixo; --refazer-teste para gerar de novo)")
             continue
         if split == "teste" and not tem_espeak:
             log("teste espeak/MBROLA: sem espeak-ng, pulado")
             continue
-        rng = random.Random(args.seed * 1000 + SEMENTE_SPLIT[split])
+        rng = random.Random(args.seed * 1000 + SEMENTE_SPLIT[split] + (len(antes["pos"]) * 7919 if antes else 0))
         jobs = _jobs(split, q, rng, plano, pn, mistura, args.frac_frase if split != "teste" else 0.0)
         todos = [(g, j) for g, lista in jobs.items() for j in lista]
         t0 = time.time()
         res = _sintetizar_tudo([j for _, j in todos], args.procs, pasta)
         out = {"pos": [], "pos_fim": [], "pos_fonte": [], "par": [], "fra": [], "cmd": []}
+        if antes:
+            for g in out:
+                out[g] = list(antes.get(g, []))
         for (g, j), r in zip(todos, res):
             if r is None:
                 continue
@@ -864,7 +885,7 @@ def treinar(args):
     Xvs = janelas_do_fluxo(vneg["E"], 1) if vneg is not None else None
     log(f"treino {len(Xt)} ({int(yt.sum())} Kora) · val {len(Xv)} ({int(yv.sum())} Kora)")
     rng = np.random.default_rng(args.seed)
-    net = MLP(rng)
+    net = MLP(rng, h=args.oculta)
     net.mu, net.sd = Xt.mean(0), Xt.std(0) + 1e-3
     peso_neg = args.peso_neg * yt.sum() / max(1, (1 - yt).sum())
     w = np.where(yt == 1, 1.0, peso_neg).astype(np.float32)
@@ -875,26 +896,41 @@ def treinar(args):
         perdas = []
         for i in range(0, len(ordem), args.lote):
             b = ordem[i: i + args.lote]
-            perdas.append(net.passo(Xt[b], yt[b], w[b], lr, args.dropout, rng))
+            xb = Xt[b]
+            if args.ruido_emb:   # um pouco de ruído nos embeddings: decora menos as vozes do treino
+                xb = xb + rng.standard_normal(xb.shape, dtype=np.float32) * (args.ruido_emb * net.sd)
+            perdas.append(net.passo(xb, yt[b], w[b], lr, args.dropout, rng))
         # hard negatives: depois de umas épocas, negativas que o modelo erra pesam mais
         if ep >= 3 and not args.sem_dificeis:
             pt = net.prever(Xt)
-            w = np.where(yt == 1, 1.0, peso_neg * (1 + 4 * (pt > 0.3))).astype(np.float32)
+            w = np.where(yt == 1, 1.0, peso_neg * (1 + args.peso_dificeis * (pt > 0.3))).astype(np.float32)
         pv = net.prever(Xv)
         rec = (pv[yv == 1] >= 0.5).mean()
+        rec7 = (pv[yv == 1] >= 0.7).mean()
         fa = (pv[yv == 0] >= 0.5).mean()
         if Xvs is not None:   # falsos disparos por hora num fluxo contínuo sem "Kora" (vozes de validação)
-            fph = len(detectar(net.prever(Xvs), 0.5, 1)) / float(vneg["horas"])
-            nota = rec - fph / 100
+            sv = net.prever(Xvs)
+            fph = len(detectar(sv, 0.5, 1)) / float(vneg["horas"])
+            fph7 = len(detectar(sv, 0.7, 1)) / float(vneg["horas"])
+            # nota sem depender do limiar: o maior acerto possível com no máximo 20 e 60 falsos por hora
+            # (o limiar de cada sensibilidade é escolhido depois, pela curva)
+            nota = 0.0
+            for teto in (20, 60):
+                melhor_ac = 0.0
+                for lim in (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 0.97):
+                    if len(detectar(sv, lim, 1)) / float(vneg["horas"]) <= teto:
+                        melhor_ac = max(melhor_ac, float((pv[yv == 1] >= lim).mean()))
+                nota += melhor_ac / 2
         else:
-            fph = float("nan")
+            fph = fph7 = float("nan")
             nota = rec - 10 * fa
-        log(f"época {ep + 1:2d} perda {np.mean(perdas):.4f} · val: acerto {rec:.3f} falso {fa:.4f} · {fph:.0f} falsos/h")
+        log(f"época {ep + 1:2d} perda {np.mean(perdas):.4f} · val: acerto {rec:.3f}/{rec7:.3f} (0,5/0,7) falso {fa:.4f}"
+            f" · {fph:.0f}/{fph7:.0f} falsos/h · nota {nota:.3f}")
         if nota > melhor:
             melhor, melhor_p, sem_melhora = nota, {k: v.copy() for k, v in net.p.items()}, 0
         else:
             sem_melhora += 1
-            if sem_melhora >= 8:
+            if sem_melhora >= args.paciencia:
                 break
     net.p = melhor_p
     saida = Path(args.saida)
@@ -944,7 +980,8 @@ def _medir(sess, suf: str) -> dict | None:
     marcas = pos["marcas"]
     y = te["y"]
     res = {"horas_sem_kora": round(horas, 2), "kora_no_fluxo": int(len(marcas)), "limiares": {}}
-    for lim, seg in [(l, k) for k in (1, 2) for l in (0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)]:
+    grade = (0.2, 0.3, 0.4, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.93, 0.95, 0.97)
+    for lim, seg in [(l, k) for k in (1, 2) for l in grade]:
         fp = len(detectar(sn, lim, seg)) / horas
         d = detectar(sp, lim, seg)
         t = (chp[d] * 1280 - 480).astype(np.int64)     # amostra em que cada disparo saiu
@@ -1025,15 +1062,21 @@ def main():
     ap.add_argument("--frac-piper", type=float, default=0.3, help="fração das falas de treino feitas pelo Piper")
     ap.add_argument("--frac-frase", type=float, default=0.3, help="fração dos 'Kora' ditos junto com um comando")
     ap.add_argument("--procs", type=int, default=max(1, min(3, (os.cpu_count() or 2) - 1)),
-                    help="processos em paralelo (só no Linux; no Mac roda num só)")
+                    help="processos em paralelo (no Mac, só a síntese das vozes roda em paralelo)")
+    ap.add_argument("--acrescentar", action="store_true",
+                    help="etapa vozes: junta mais falas ao treino que já existe em vez de gerar de novo")
     ap.add_argument("--refazer-teste", action="store_true", help="gera de novo os conjuntos de teste (normalmente fixos)")
     ap.add_argument("--avaliacao", help="onde gravar a avaliação (padrão: ao lado do modelo)")
     ap.add_argument("--gravacoes", help="pasta com gravações reais (<pessoa>/kora/*.wav, <pessoa>/outras/*.wav)")
     ap.add_argument("--epocas", type=int, default=40)
     ap.add_argument("--lote", type=int, default=512)
+    ap.add_argument("--oculta", type=int, default=96, help="tamanho das camadas do classificador")
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--dropout", type=float, default=0.3)
     ap.add_argument("--peso-neg", type=float, default=3.0, help="quanto um falso disparo pesa mais que perder um Kora")
+    ap.add_argument("--peso-dificeis", type=float, default=4.0, help="quanto a mais pesam as negativas que o modelo erra")
+    ap.add_argument("--ruido-emb", type=float, default=0.0, help="ruído nos embeddings durante o treino (fração do desvio)")
+    ap.add_argument("--paciencia", type=int, default=8, help="épocas sem melhorar na validação antes de parar")
     ap.add_argument("--sem-dificeis", action="store_true", help="não reforça as negativas que o modelo erra (decora menos as vozes do treino)")
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--refazer", action="store_true", help="calcula de novo as features que já existem")

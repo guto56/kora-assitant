@@ -6,3 +6,6 @@ onnxruntime>=1.17
 onnx>=1.15
 pyroomacoustics>=0.7
 librosa>=0.10
+# vozes neurais (os arquivos das vozes: python wakeword/baixar_vozes.py)
+kokoro-onnx>=0.4
+piper-tts>=1.3
