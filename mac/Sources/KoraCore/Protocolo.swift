@@ -13,8 +13,8 @@ public enum MensagemServidor: Equatable {
     case erro(String)
     case desconhecida(String)
 
-    public static func ler(_ texto: String) -> MensagemServidor? {
-        guard let dados = texto.data(using: .utf8),
+    public static func ler(_ bruto: String) -> MensagemServidor? {
+        guard let dados = bruto.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: dados)) as? [String: Any],
               let tipo = obj["t"] as? String else { return nil }
         func texto(_ chave: String) -> String { obj[chave] as? String ?? "" }

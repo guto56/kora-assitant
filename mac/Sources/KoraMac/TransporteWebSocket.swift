@@ -82,7 +82,7 @@ final class TransporteWebSocket: NSObject, Transporte, URLSessionWebSocketDelega
 
     // MARK: URLSessionWebSocketDelegate (fila principal)
 
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocolo: String?) {
         guard webSocketTask === tarefa else { return }
         // ping de 15 em 15 s: se o servidor sumir sem fechar direito, a gente percebe e reconecta
         batimento?.invalidate()
