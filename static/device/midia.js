@@ -16,6 +16,7 @@
 
   const FADE_MS = 20000;                 // nos últimos 20 s antes de desligar, o volume vai caindo
   const DUCK = 0.08;                     // volume enquanto a Kora ouve ou fala
+  const RADIO_ESTAVEL_MS = 30000;        // rádio que tocou 30 s e caiu: reconecta em vez de desistir
   const SONS = {
     // nivel: volume relativo, para os sons parecerem igualmente altos
     branco: { ruido: "branco", filtro: ["lowpass", 9000], nivel: 0.22 },
@@ -125,12 +126,21 @@
       el.src = url;
       const falhou = () => {
         if (this.el !== el || this.atual !== a) return;     // já trocou de rádio
+        // tocou um bom tempo e o sinal caiu: reconecta no mesmo endereço
+        if (a.tocouEm && this.now() - a.tocouEm >= RADIO_ESTAVEL_MS) {
+          a.tocouEm = 0;
+          this.log(`Rádio: o sinal de ${a.nome} caiu, reconectando.`);
+          this._tocarUrl();
+          return;
+        }
+        a.tocouEm = 0;
         a.i++;
         if (a.i < a.urls.length) { this.log(`Rádio: endereço ${a.i} falhou, tentando outro.`); this._tocarUrl(); }
         else { this.log(`Rádio: não consegui tocar ${a.nome}.`); this.parar(); if (this.onFalha) this.onFalha(a); }
       };
       el.onerror = falhou;
       el.onended = falhou;                                    // stream que cai no meio
+      el.onplaying = () => { if (this.el === el && this.atual === a && !a.tocouEm) a.tocouEm = this.now(); };
       this._aplicarVolume();
       const p = el.play && el.play();
       if (p && p.catch) p.catch((e) => { if (!e || e.name !== "AbortError") falhou(); });

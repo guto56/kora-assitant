@@ -55,5 +55,22 @@ for (let i = 0; i < 10; i++) { sp2.begin(); sp2.pushMp3(new Uint8Array([1])); sp
 check(vivos.size <= 1, "sem MediaSource também solta", `(${vivos.size})`);
 check(el.src && vivos.has(el.src), "a resposta que está tocando continua com o endereço válido");
 
+// religar a caixinha (microfone caiu) cria um Speaker novo no mesmo <audio>: o velho não pode
+// continuar ouvindo o elemento (avisos em dobro e a memória do áudio antigo presa)
+win.MediaSource = MediaSource;
+el.removeEventListener = (t, f) => { el._ev[t] = (el._ev[t] || []).filter((g) => g !== f); };
+const antes = (el._ev.playing || []).length;
+for (let i = 0; i < 5; i++) { const s = new Speaker(ctx, el); s.destroy(); }
+check((el._ev.playing || []).length === antes && (el._ev.ended || []).length === antes,
+      "o Speaker desligado solta o <audio>", `(${(el._ev.playing || []).length} ouvintes, antes ${antes})`);
+let avisos = 0;
+const vivo = new Speaker(ctx, el);
+vivo.onSpeaking = () => avisos++;
+const velho = new Speaker(ctx, el);
+velho.onSpeaking = () => avisos++;
+velho.destroy();
+el.fire("playing");
+check(avisos === 1, "só o Speaker em uso avisa que começou a falar", `(${avisos})`);
+
 console.log(fail ? `${fail} falharam` : "todos passaram");
 process.exit(fail ? 1 : 0);

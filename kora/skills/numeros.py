@@ -307,7 +307,10 @@ def horario(t: str, agora: datetime, noite_se_passou: bool = False) -> tuple[dat
     if dia is None:   # "no dia 25 às 10", "dia 3 de janeiro às 9"
         m = re.search(rf"\b(?:n?o )?dia (\d{{1,2}})(?: de ({'|'.join(_MESES)}))?\b", s)
         if m:
-            dia = _dia_do_mes(int(m.group(1)), _MESES.get(m.group(2) or ""), agora, (h, mi))
+            n, mes = int(m.group(1)), _MESES.get(m.group(2) or "")
+            if n == agora.day and mes in (None, agora.month):
+                hoje = True          # "dia 18 às 9" no próprio dia 18 é como "hoje às 9"
+            dia = _dia_do_mes(n, mes, agora, (h, mi))
             if dia is None:
                 return None
             spans.append(m.span())

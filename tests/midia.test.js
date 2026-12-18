@@ -74,6 +74,21 @@ const espera = () => new Promise((r) => setTimeout(r, 0));
   // a rádio cai no meio e não há outro endereço: para e avisa
   M.el.onended();
   check(M.estado() === null && falhas === 1, "rádio caiu sem reserva: para e avisa");
+  // a rádio toca um tempão e o sinal cai: reconecta no mesmo endereço
+  M.aplicar({ ordem: "radio", nome: "CBN", urls: ["https://bom.exemplo/cbn"] });
+  await espera();
+  M.el.onplaying();
+  t += 3 * 3600_000;
+  M.el.onended();
+  check(M.estado() && M.estado().nome === "CBN" && M.el.src === "https://bom.exemplo/cbn" && falhas === 1,
+        "rádio que tocou horas e caiu: reconecta");
+  await espera();
+  M.el.onplaying(); t += 3600_000; M.el.onerror();
+  check(M.estado() && M.estado().nome === "CBN", "cai de novo horas depois: reconecta de novo");
+  await espera();
+  M.el.onerror();                                          // caiu logo de cara: não fica em laço
+  check(M.estado() === null && falhas === 2, "reconectou e não voltou a tocar: para e avisa");
+  falhas = 1;
   M.aplicar({ ordem: "radio", nome: "Só ruim", urls: ["https://ruim.exemplo/a"] });
   await espera(); await espera();
   check(M.estado() === null && falhas === 2, "nenhum endereço funciona: para e avisa");

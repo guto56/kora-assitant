@@ -332,6 +332,47 @@ def test_lembrete_com_dia_e_sem_hora_pergunta_a_hora() -> None:
     dados.gravar("lembretes.json", [])
 
 
+def test_dia_de_hoje_com_hora_da_manha_que_passou_vira_noite() -> None:
+    from kora.skills.numeros import horario
+    agora = datetime(2026, 12, 18, 10, 0, tzinfo=TZ)
+    q, _ = horario("me lembra no dia 18 às 9 de pagar", agora)
+    assert (q.month, q.day, q.hour) == (12, 18, 21), q          # como "hoje às 9": é de noite
+    q, _ = horario("me lembra dia 18 de dezembro às 9 de pagar", agora)
+    assert (q.month, q.day, q.hour) == (12, 18, 21), q
+    q, _ = horario("me lembra no dia 18 às 9 da manhã de pagar", agora)
+    assert (q.year, q.month, q.day, q.hour) == (2027, 1, 18, 9), q   # disse "da manhã": próximo mês
+    q, _ = horario("me lembra no dia 18 às 11 de pagar", agora)
+    assert (q.month, q.day, q.hour) == (12, 18, 11), q
+
+
+def test_kora_sh_tenta_instalar_de_novo_se_falhou() -> None:
+    """Se o pip falhar na primeira vez (sem internet), o kora.sh tenta de novo antes de religar,
+    em vez de ficar religando um servidor que nunca liga."""
+    import re
+    import shutil
+    import subprocess
+    bash = shutil.which("bash")
+    if not bash:
+        return
+    texto = (Path(__file__).resolve().parent.parent / "kora.sh").read_text()
+    m = re.search(r"^garantir_requisitos\(\) \{\n.*?^\}\n", texto, re.S | re.M)
+    assert m, "kora.sh precisa da função garantir_requisitos"
+    pasta = Path(tempfile.mkdtemp(prefix="kora-sh-"))
+    try:
+        (pasta / ".venv/bin").mkdir(parents=True)
+        (pasta / "requirements.txt").write_text("fastapi\n")
+        pip = pasta / ".venv/bin/pip"
+        # pip de mentira: falha na 1ª vez, funciona na 2ª
+        pip.write_text('#!/bin/sh\nif [ -f falhou ]; then echo ok >> instalou; exit 0; fi\ntouch falhou; exit 1\n')
+        pip.chmod(0o755)
+        roda = m.group(0) + "garantir_requisitos; echo r1=$?; garantir_requisitos; echo r2=$?; garantir_requisitos; echo r3=$?\n"
+        out = subprocess.run([bash, "-c", roda], cwd=pasta, capture_output=True, text=True, timeout=20).stdout
+        assert "r1=1" in out and "r2=0" in out and "r3=0" in out, out
+        assert (pasta / "instalou").read_text().count("ok") == 1, "não reinstala o que já instalou"
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):
