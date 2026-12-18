@@ -2,7 +2,7 @@ name: Testes
 
 on:
   push:
-    branches: [main]
+    branches: [main, skydive]
   pull_request:
     branches: [main]
 

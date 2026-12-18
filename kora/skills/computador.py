@@ -4,9 +4,11 @@
 desliga. "Conecta no meu computador e liga o modo conversa" faz as duas coisas.
 
 Modo livre (18/12): "Kora, ativa o modo livre" (ou "conecta no meu computador e ativa o modo livre") liga o
-modo livre no Orla e o modo conversa da Kora (3 minutos sem dizer "Kora"). Enquanto está ligado, tudo o que a
+modo livre no Orla e o modo conversa da Kora (sem dizer "Kora"). Enquanto está ligado, tudo o que a
 pessoa fala vai para o Orla fazer na tela do Mac, e a Kora fala o que ele respondeu. "Para", "sai do modo
-livre" ou "desconecta" desligam. Sem o Orla aberto, "modo livre de 3 minutos" continua sendo o modo conversa.
+livre" ou "desconecta" desligam; sozinho, desliga com 1 minuto sem pedido ou no máximo 3 minutos depois de
+ligar, e a caixinha sai do modo conversa junto. Sem o Orla aberto, "modo livre de 3 minutos" continua sendo o
+modo conversa.
 """
 from __future__ import annotations
 
@@ -62,6 +64,17 @@ SAIU_LIVRE = "Saí do modo livre."
 NAO_LIVRE = "O modo livre não está ligado."
 AINDA_FAZENDO = "Ainda estou fazendo no computador. O resultado aparece lá."
 ORLA_PAROU = "O Orla parou antes de terminar."
+FIM_PARADO = "Fiquei um minuto sem pedido. Saí do modo livre."
+FIM_TEMPO = "Deu 3 minutos. Saí do modo livre."
+
+
+def fim_livre(motivo: str) -> str:
+    """Frase da caixinha quando o modo livre acaba sozinho (ou no Mac)."""
+    if motivo == "parado":
+        return FIM_PARADO
+    if motivo == "tempo":
+        return FIM_TEMPO
+    return SAIU_LIVRE
 
 
 def _limpo(ctx: Ctx) -> str:
@@ -117,8 +130,9 @@ class Computador(Skill):
         if fala_antes:
             fala = f"{fala_antes[:-1]} e liguei o modo livre. Pode pedir que eu faço no seu Mac."
         acoes = []
-        if skill_ativa("conversa") and not conversa_ligada(ctx):
-            acoes = [{"tipo": "conversa", "ligar": True, "segundos": CONVERSA_SEGUNDOS}]
+        if skill_ativa("conversa") and not (ja and conversa_ligada(ctx)):
+            # a caixinha ouve sem "Kora" pelos mesmos 3 minutos do modo livre e para junto com ele
+            acoes = [{"tipo": "conversa", "ligar": True, "segundos": computador.LIVRE_MAX_S, "livre": True}]
         return Resposta(fala, acoes=acoes)
 
     async def responder(self, ctx: Ctx) -> Resposta | None:

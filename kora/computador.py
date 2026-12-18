@@ -19,11 +19,13 @@ desligam. Quando o último app fecha, a sessão acaba.
 Modo livre (18/12): "Kora, ativa o modo livre" liga no Orla; enquanto está ligado, o que a pessoa fala
 vira um pedido{id,texto} para o Orla, que faz na tela e devolve resposta{id,texto} para a Kora falar.
 "Para" manda parar{} e desliga. O Orla também avisa livre{ativo} quando liga ou desliga por lá (voz no Mac,
-Esc duas vezes, 3 minutos sem pedido). Só apps que dizem pode:["pedido"] no oi/parear recebem pedidos.
+Esc duas vezes, tempo). Só apps que dizem pode:["pedido"] no oi/parear recebem pedidos.
+Tempo (18/12, igual ao Orla e à caixinha): desliga sozinho com LIVRE_PARADO_S sem pedido (o Orla manda
+atividade{} enquanto a pessoa pede direto a ele ou ele ainda está fazendo) e no máximo LIVRE_MAX_S depois de ligar.
 
 Mensagens (JSON, uma por quadro do WebSocket):
   app -> servidor: oi{token,nome,versao,pode} | parear{nome,pode} | novo_codigo | sessao{ativa} | ping
-                   | desvincular | livre{ativo} | resposta{id,texto}
+                   | desvincular | livre{ativo,motivo?} | resposta{id,texto} | atividade
   servidor -> app: ok{aparelho,nome,sessao,livre} | token_invalido | codigo{codigo,expira_em} | codigo_cancelado
                    | pareado{token,aparelho} | sessao{ativa,origem} | pong | desvinculado | erro{d}
                    | livre{ativo,origem} | pedido{id,texto} | parar{}
@@ -53,6 +55,8 @@ PRIMEIRA_MENSAGEM_S = 10       # o app tem 10 s para dizer quem é
 MAX_MENSAGEM = 4096
 MAX_PEDIDO = 1000              # caracteres de um pedido para o Orla
 ESPERA_RESPOSTA_S = 45         # quanto a Kora espera o Orla terminar antes de dizer que ainda está fazendo
+LIVRE_PARADO_S = 60            # modo livre: 1 minuto sem pedido desliga
+LIVRE_MAX_S = 180              # modo livre: no máximo 3 minutos ligado (como o modo conversa da caixinha)
 
 
 def _agora() -> float:
@@ -93,6 +97,11 @@ class Hub:
         self.conexoes: list[Conexao] = []
         self.sessao = False
         self.livre = False             # modo livre: o que a pessoa fala vai para o Orla fazer na tela
+        self.livre_fim = ""            # por que o último modo livre acabou ("parado", "tempo", "voz", "app"...)
+        self._livre_desde = 0.0
+        self._livre_ultimo = 0.0
+        self._ocupado = 0               # pedidos esperando resposta do Orla agora
+        self._relogio: asyncio.Task | None = None
         self.erros = 0
         self._dados: dict[str, Any] | None = None
         self._esperando: dict[str, asyncio.Future] = {}
@@ -127,6 +136,7 @@ class Hub:
             "online": len(online),
             "sessao": self.sessao,
             "livre": self.livre,
+            "livre_fim": self.livre_fim,
             "aparelhos": [{"id": i, "nome": a.get("nome", "Mac"), "online": i in online,
                            "pareado_em": a.get("criado", "")} for i, a in self.aparelhos().items()],
         }
@@ -223,6 +233,8 @@ class Hub:
         ativa = bool(ativa) and bool(on)
         self.sessao = ativa
         if not ativa:              # sem sessão não tem modo livre (o Orla desliga o dele ao receber sessao false)
+            if self.livre:
+                self.livre_fim = "sessao"
             self.livre = False
             self._largar_pedidos()
         n = 0
@@ -235,6 +247,8 @@ class Hub:
         if self.sessao and not self.online():
             self.sessao = False
         if not self.sessao or not self.executores():
+            if self.livre:
+                self.livre_fim = "sem_orla"
             self.livre = False
             self._largar_pedidos()
 
@@ -246,6 +260,15 @@ class Hub:
         ativo = bool(ativo) and bool(execs)
         if ativo and not self.sessao:
             await self.definir_sessao(True, origem)
+        agora = _agora()
+        if ativo and not self.livre:
+            self._livre_desde = agora
+            self.livre_fim = ""
+            self._ligar_relogio()
+        if ativo:
+            self._livre_ultimo = agora
+        elif self.livre:
+            self.livre_fim = origem
         self.livre = ativo
         if not ativo:
             self._largar_pedidos()
@@ -264,6 +287,8 @@ class Hub:
         pid = secrets.token_hex(6)
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._esperando[pid] = fut
+        self.atividade()
+        self._ocupado += 1
         try:
             if not await execs[0].mandar({"t": "pedido", "id": pid, "texto": texto}):
                 return ""
@@ -272,7 +297,52 @@ class Hub:
             except asyncio.TimeoutError:
                 return None
         finally:
+            self._ocupado -= 1
+            self.atividade()
             self._esperando.pop(pid, None)
+
+    # ------------------------------------------------------------ tempo do modo livre
+    def atividade(self) -> None:
+        """Um pedido chegou ou o Orla ainda está fazendo: o minuto sem pedido recomeça."""
+        if self.livre:
+            self._livre_ultimo = _agora()
+
+    async def conferir_tempo(self) -> str:
+        """Desliga o modo livre se passou o minuto sem pedido ou os 3 minutos. Devolve o motivo ("" = segue)."""
+        if not self.livre:
+            return ""
+        agora = _agora()
+        motivo = ""
+        if agora - self._livre_desde >= LIVRE_MAX_S:
+            motivo = "tempo"
+        elif not self._ocupado and agora - self._livre_ultimo >= LIVRE_PARADO_S:
+            motivo = "parado"
+        if motivo:
+            log.info("computador: modo livre desligado (%s)", motivo)
+            if self._ocupado:
+                await self.parar()
+            await self.definir_livre(False, motivo)
+        return motivo
+
+    def _ligar_relogio(self) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:     # sem loop (teste síncrono): só o conferir_tempo manual
+            self._relogio = None
+            return
+        if self._relogio and not self._relogio.done() and self._relogio.get_loop() is loop:
+            return
+        self._relogio = loop.create_task(self._vigiar())
+
+    async def _vigiar(self) -> None:
+        try:
+            while self.livre:
+                await asyncio.sleep(1)
+                await self.conferir_tempo()
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:   # o relógio nunca derruba o servidor
+            log.warning("computador: relógio do modo livre: %s", exc.__class__.__name__)
 
     async def parar(self) -> None:
         """"Para": o Orla larga o que estava fazendo."""
@@ -360,7 +430,11 @@ class Hub:
             if not con.aparelho or "pedido" not in con.pode:
                 await con.mandar({"t": "erro", "d": "este app não executa pedidos"})
                 return
-            await self.definir_livre(bool(msg.get("ativo")), "app", menos=con)
+            motivo = str(msg.get("motivo") or "")
+            await self.definir_livre(bool(msg.get("ativo")), motivo if motivo in ("parado", "tempo") else "app", menos=con)
+        elif tipo == "atividade":
+            if con.aparelho and "pedido" in con.pode:
+                self.atividade()
         elif tipo == "resposta":
             fut = self._esperando.get(str(msg.get("id") or ""))
             if con.aparelho and fut and not fut.done():

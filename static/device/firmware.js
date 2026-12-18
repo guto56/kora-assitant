@@ -55,6 +55,10 @@
     armedUntil: 0, followUpUntil: 0,
     liveUntil: 0,            // modo conversa (live): até quando ouve sem "Kora"
     liveEnd: false,          // os 3 minutos acabaram: avisa assim que estiver quieta
+    liveLivre: false,        // este modo conversa veio do modo livre (Orla): acaba junto com ele
+    liveStart: 0,
+    liveEndLivre: "",        // por que o modo livre acabou ("parado", "tempo"...), para a frase do fim
+    healthAt: 0,             // quando o último /api/health chegou
     lastSeg: null,           // último trecho de fala {start, end, at}
     turn: null,              // pedido em andamento
     lastReply: "",
@@ -222,6 +226,9 @@
       if (ev.ligar) {
         S.liveUntil = Date.now() + (+ev.segundos || LIVE_MS / 1000) * 1000;
         S.liveEnd = false;
+        S.liveLivre = !!ev.livre;
+        S.liveStart = Date.now();
+        S.liveEndLivre = "";
         log(`Modo conversa ligado: ouvindo sem “Kora” por ${Math.round((S.liveUntil - Date.now()) / 60000)} minutos.`);
       } else {
         stopLive("encerrado por voz");
@@ -345,6 +352,7 @@
       const r = await fetch("/api/health", { cache: "no-store", signal: AbortSignal.timeout(4000) });
       if (!r.ok) throw new Error(r.status);
       S.health = await r.json();
+      S.healthAt = Date.now();
       S.server = true;
       if (!was) { log("Servidor de volta."); panel(); }
       updateWakeModel();
@@ -992,17 +1000,38 @@
     if (!S.liveUntil) return;
     S.liveUntil = 0;
     S.liveEnd = false;
+    S.liveLivre = false;
     log(`Modo conversa ${why}.`);
     render();
   }
   function liveTick() {
-    if (S.liveUntil && Date.now() >= S.liveUntil) { S.liveUntil = 0; S.liveEnd = true; render(); }
+    if (S.liveUntil && Date.now() >= S.liveUntil) {
+      S.liveUntil = 0; S.liveEnd = true;
+      if (S.liveLivre) S.liveEndLivre = "tempo";
+      render();
+    }
+    // modo livre (Orla): 1 minuto sem pedido, 3 minutos no máximo, Esc no Mac... o servidor desliga e a
+    // caixinha para de ouvir sem o nome junto (só com um /api/health que chegou depois de ligar)
+    const pc = S.health && S.health.computador;
+    if (liveOn() && S.liveLivre && pc && pc.livre === false && S.healthAt > S.liveStart + 1000) {
+      S.liveUntil = 0; S.liveEnd = true; S.liveEndLivre = pc.livre_fim || "tempo";
+      log("Modo livre desligado no servidor: parei de ouvir sem “Kora”.");
+      render();
+    }
     const skill = S.health && S.health.skills && S.health.skills.conversa;
     if (liveOn() && skill && !skill.ativa) stopLive("desligado no menu Skills");
     // acabou o tempo: espera ela ficar quieta e avisa numa frase curta
     if (!S.liveEnd || !S.on || !S.speaker) return;
     if (S.capture || S.turn || S.speaker.speaking || S.lembrete || timers.ringing().length) return;
     S.liveEnd = false;
+    const livre = S.liveEndLivre;
+    S.liveLivre = false;
+    S.liveEndLivre = "";
+    if (livre) {
+      log("Modo livre: acabou, voltei ao normal.");
+      send({ livre }, "/api/conversa/fim", "(fim do modo livre)", performance.now());
+      return;
+    }
     log("Modo conversa: deu 3 minutos, voltei ao normal.");
     send({}, "/api/conversa/fim", "(fim do modo conversa)", performance.now());
   }

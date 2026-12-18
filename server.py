@@ -612,11 +612,21 @@ async def lembrete_tocar(lembrete_id: str, req: FalaRequest):
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
+class ConversaFimRequest(FalaRequest):
+    livre: str = Field("", max_length=20)   # o modo conversa veio do modo livre: por que ele acabou
+
+
 @app.post("/api/conversa/fim")
-async def conversa_fim(req: FalaRequest):
-    """A caixinha avisa que os 3 minutos do modo conversa acabaram: a Kora fala uma frase curta."""
-    from kora.skills import conversa
-    return StreamingResponse(ndjson_de(lambda emit: falar_so(conversa.FIM_TEMPO, req, emit, "conversa")),
+async def conversa_fim(req: ConversaFimRequest):
+    """A caixinha avisa que os 3 minutos do modo conversa acabaram (ou o modo livre do Orla): a Kora fala
+    uma frase curta. No modo livre, também desliga no servidor se ainda estiver ligado."""
+    from kora.skills import computador as pc, conversa
+    frase = conversa.FIM_TEMPO
+    if req.livre:
+        if computador.hub.livre:
+            await computador.hub.definir_livre(False, "tempo")
+        frase = pc.fim_livre(req.livre)
+    return StreamingResponse(ndjson_de(lambda emit: falar_so(frase, req, emit, "conversa")),
                              media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 

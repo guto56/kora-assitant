@@ -54,6 +54,8 @@ def limpar() -> None:
     hub.sessao = False
     hub.livre = False
     hub._esperando.clear()
+    hub.livre_fim = ""
+    hub._ocupado = 0
     p = dados.caminho(computador.ARQUIVO)
     if p.exists():
         p.unlink()
@@ -118,7 +120,8 @@ def test_liga_manda_pedido_e_para() -> None:
         ws = await orla(responde=responde)
         r = await rota("Kora, ativa o modo livre")
         assert r.reply == "Modo livre ligado. Pode pedir que eu faço no seu Mac.", r.reply
-        assert r.acoes == [{"tipo": "conversa", "ligar": True, "segundos": 180}]
+        # a caixinha ouve sem "Kora" pelos mesmos 3 minutos e sai junto com o modo livre
+        assert r.acoes == [{"tipo": "conversa", "ligar": True, "segundos": 180, "livre": True}]
         assert hub.livre and hub.sessao
         assert {"t": "sessao", "ativa": True, "origem": "voz"} in ws.recebidas
         assert {"t": "livre", "ativo": True, "origem": "voz"} in ws.recebidas
@@ -213,6 +216,64 @@ def test_frases_do_modo_livre() -> None:
         assert sk.reconhece(skills.Ctx(frase)), frase
     for frase in ["livre", "estou livre amanhã", "modo conversa", "para"]:
         assert not sk.reconhece(skills.Ctx(frase)), frase
+
+
+# ---------------------------------------------------------------- tempo (1 min sem pedido, 3 min no máximo)
+def test_tempo_do_modo_livre() -> None:
+    from kora.skills import computador as pc
+    relogio = [1000.0]
+    original = computador._agora
+    computador._agora = lambda: relogio[0]
+    try:
+        async def t():
+            limpar()
+            ws = await orla(responde=lambda x: "feito")
+            assert computador.LIVRE_PARADO_S == 60 and computador.LIVRE_MAX_S == 180
+            await hub.definir_livre(True, "voz")
+            assert await hub.conferir_tempo() == "" and hub.livre
+            # 59 s sem pedido: segue; um pedido recomeça o minuto
+            relogio[0] += 59
+            assert await hub.conferir_tempo() == ""
+            assert await hub.pedir("rola a página", espera=1) == "feito"
+            relogio[0] += 59
+            assert await hub.conferir_tempo() == "" and hub.livre
+            # o Orla avisa que a pessoa está pedindo direto a ele: também recomeça
+            await hub._mensagem(ws.con, "atividade", {})
+            relogio[0] += 59
+            assert await hub.conferir_tempo() == "" and hub.livre
+            # 1 minuto parado: desliga e avisa o Orla com o motivo
+            relogio[0] += 1
+            assert await hub.conferir_tempo() == "parado"
+            assert not hub.livre and hub.livre_fim == "parado" and hub.resumo()["livre_fim"] == "parado"
+            assert ws.recebidas[-1] == {"t": "livre", "ativo": False, "origem": "parado"}
+            # 3 minutos no máximo, mesmo com pedidos o tempo todo
+            await hub.definir_livre(True, "voz")
+            assert hub.livre_fim == ""
+            for _ in range(4):
+                relogio[0] += 45
+                await hub._mensagem(ws.con, "atividade", {})
+                motivo = await hub.conferir_tempo()
+            assert motivo == "tempo" and not hub.livre and hub.livre_fim == "tempo"
+            assert ws.recebidas[-1] == {"t": "livre", "ativo": False, "origem": "tempo"}
+            # o Orla desligou por tempo lá: a Kora guarda o motivo dele
+            await hub.definir_livre(True, "voz")
+            await hub._mensagem(ws.con, "livre", {"ativo": False, "motivo": "parado"})
+            assert not hub.livre and hub.livre_fim == "parado"
+            await hub.definir_livre(True, "voz")
+            await hub._mensagem(ws.con, "livre", {"ativo": False, "motivo": "qualquer"})
+            assert hub.livre_fim == "app"
+            # "atividade" de um app que não executa pedidos não conta
+            velho = await orla(pode=(), nome="Mac Antigo")
+            await hub.definir_livre(True, "voz")
+            relogio[0] += 60
+            await hub._mensagem(velho.con, "atividade", {})
+            assert await hub.conferir_tempo() == "parado"
+        rodar(t())
+    finally:
+        computador._agora = original
+    assert pc.fim_livre("parado") == pc.FIM_PARADO
+    assert pc.fim_livre("tempo") == pc.FIM_TEMPO
+    assert pc.fim_livre("voz") == pc.SAIU_LIVRE == "Saí do modo livre."
 
 
 if __name__ == "__main__":

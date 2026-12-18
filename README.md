@@ -52,13 +52,16 @@ Endereço da Kora no Orla: `KORA_SERVIDOR` ou o campo em Ajustes › Kora (padr�
 **Usar:**
 - "Kora, conecta no meu computador" liga a sessão; "Kora, desconecta" desliga.
 - "Kora, ativa o modo livre" (ou "conecta no meu computador e ativa o modo livre") liga o modo livre no
-  Orla e o modo conversa da Kora por 3 minutos. Daí tudo o que você fala, sem dizer "Kora", vai para o
+  Orla e o modo conversa da Kora (no máximo 3 minutos). Daí tudo o que você fala, sem dizer "Kora", vai para o
   Orla fazer na tela do Mac (abrir app, pesquisar no navegador, clicar, digitar), e a Kora fala o que ele
   respondeu. Se ele demorar mais de 45 segundos, a Kora avisa e ele termina sozinho no Mac.
 - "Para" ou "sai do modo livre" faz o Orla largar o que estava fazendo e desliga o modo livre.
 - Sem o Orla aberto, "modo livre de 3 minutos" continua sendo o modo conversa, como antes.
 - O modo livre também liga pelo próprio Orla ("ativa o modo livre" falando com ele) e os dois ficam
-  sabendo. No Orla ele desliga com "para", Esc duas vezes ou 3 minutos sem falar.
+  sabendo. Ele desliga com "para", Esc duas vezes no Mac, 1 minuto sem pedido ou, no máximo, 3 minutos
+  depois de ligar (vale para o Orla, para a Kora e para a caixinha, que sai do modo conversa junto).
+- Com o modo livre ligado, falando direto com o Orla (⌃⌥), as ações rápidas ("rola", "volta", "nova aba",
+  "abre o Chrome") já acontecem enquanto você ainda está falando; o resto vai para a IA quando você solta.
 
 Mensagens do `/ws/computador` (só localhost): o app manda `oi`/`parear` com `pode: ["pedido", "livre"]`,
 `livre {ativo}` e `resposta {id, texto}`; a Kora manda `sessao`, `livre {ativo, origem}`, `pedido {id, texto}`
