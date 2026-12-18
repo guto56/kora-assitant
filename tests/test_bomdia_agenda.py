@@ -45,6 +45,9 @@ def tempo(req: httpx.Request) -> httpx.Response:
 
 
 def google(req: httpx.Request) -> httpx.Response:
+    if req.url.host == "oauth2.googleapis.com" and req.url.path == "/revoke":
+        cena["revogado"] = parse_qs(req.content.decode())["token"][0]
+        return httpx.Response(200)
     if req.url.host == "oauth2.googleapis.com":
         f = parse_qs(req.content.decode())
         assert f["client_secret"] == ["segredo"] and f["client_id"] == ["gid"]
@@ -53,6 +56,8 @@ def google(req: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"access_token": "GA1", "refresh_token": "GR1", "expires_in": 3600})
         return httpx.Response(200, json={"access_token": "GA2", "expires_in": 3600})
     assert req.headers["authorization"].startswith("Bearer GA")
+    if req.url.path.endswith("/calendars/primary"):
+        return httpx.Response(200, json={"id": "augusto@exemplo.com", "summary": "augusto@exemplo.com"})
     assert req.url.params["singleEvents"] == "true"
     return httpx.Response(200, json={"items": cena["eventos"]})
 
@@ -91,22 +96,28 @@ def test_bom_dia_sem_agenda() -> None:
 def test_agenda_desconectada() -> None:
     assert fala("o que eu tenho hoje?") == agenda.NAO_CONECTADA
     m = A.para_menu()
-    assert m["conta"] == "oauth" and m["conectada"] is False and "Client ID" in m["status"]["texto"]
+    assert m["conta"] == "oauth" and m["conectada"] is False and m["disponivel"] is False
+    assert m["status"]["texto"] == skills.INDISPONIVEL
     assert "agenda" in [s.id for s in skills.REGISTRO]
 
 
 def test_conectar_google() -> None:
     with TestClient(server.app, base_url="http://127.0.0.1:8000") as client:
-        client.post("/api/skills/agenda", json={"ajustes": {"client_id": "gid", "client_secret": "segredo"}})
+        m = client.get("/api/skills").json()["skills"]
+        ag = next(s for s in m if s["id"] == "agenda")
+        assert ag["disponivel"] is False and ag["ajustes"] == [] and ag["status"]["texto"] == skills.INDISPONIVEL
+        os.environ["GOOGLE_CLIENT_ID"], os.environ["GOOGLE_CLIENT_SECRET"] = "gid", "segredo"   # .env do dono
         url = client.post("/api/skills/agenda/conectar").json()["url"]
         q = parse_qs(urlsplit(url).query)
         assert q["redirect_uri"] == ["http://127.0.0.1:8000/oauth/agenda/callback"]
         assert q["scope"] == ["https://www.googleapis.com/auth/calendar.readonly"]
         assert q["access_type"] == ["offline"] and q["code_challenge_method"] == ["S256"]
-        assert "conta conectada" in client.get(f"/oauth/agenda/callback?code=C&state={q['state'][0]}").text
+        r = client.get(f"/oauth/agenda/callback?code=C&state={q['state'][0]}", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/skills?ok=agenda#agenda"
         tudo = json.dumps(client.get("/api/skills").json())
         assert "segredo" not in tudo and "GA1" not in tudo and "GR1" not in tudo
     assert A.conectada() and A.status()["pronta"]
+    assert A.para_menu()["conta_nome"] == "augusto@exemplo.com"
     assert oct(dados.caminho("google.json").stat().st_mode & 0o777) == "0o600"
 
 
@@ -142,6 +153,7 @@ def test_renova_token_e_desliga_no_bom_dia() -> None:
 def test_desconectar() -> None:
     with TestClient(server.app, base_url="http://127.0.0.1:8000") as client:
         assert client.post("/api/skills/agenda/desconectar").json()["conectada"] is False
+    assert cena.get("revogado") == "GR1"   # tirou o acesso na conta Google também
     assert fala("o que eu tenho hoje") == agenda.NAO_CONECTADA
 
 

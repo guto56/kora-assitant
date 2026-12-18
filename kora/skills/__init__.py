@@ -60,6 +60,10 @@ class Ajuste:
     padrao: str = ""
     ajuda: str = ""
     opcoes: list[tuple[str, str]] = field(default_factory=list)
+    oculto: bool = False   # credencial do dono da Kora (vem do .env): não aparece nem muda pelo menu
+
+
+INDISPONIVEL = "Ainda não está disponível nesta Kora."
 
 
 class Skill:
@@ -90,7 +94,17 @@ class Skill:
         """None quando a skill não tem conta."""
         return None
 
-    async def conectar(self, base_url: str) -> str:
+    conta_campo: dict[str, str] | None = None   # um campo antes do Conectar (ex.: endereço da casa)
+
+    def disponivel(self) -> bool:
+        """False quando falta a credencial do app no .env do dono: o botão vira "Indisponível"."""
+        return True
+
+    def conta_nome(self) -> str:
+        """Nome da conta conectada ("Conectado como ...")."""
+        return ""
+
+    async def conectar(self, base_url: str, extra: dict[str, Any] | None = None) -> str:
         """Devolve o endereço de login (OAuth)."""
         raise RuntimeError("Esta skill não tem conta para conectar.")
 
@@ -124,6 +138,8 @@ class Skill:
         guardados = _carregar()["ajustes"].get(self.id, {})
         campos = []
         for a in self.ajustes:
+            if a.oculto:
+                continue
             campo: dict[str, Any] = {"id": a.id, "rotulo": a.rotulo, "tipo": a.tipo, "ajuda": a.ajuda,
                                      "opcoes": [{"valor": v, "rotulo": r} for v, r in a.opcoes]}
             if a.tipo == "senha":
@@ -136,9 +152,15 @@ class Skill:
             st = self.status()
         except Exception as exc:  # um cartão com erro não pode derrubar o menu
             st = {"pronta": False, "texto": f"erro: {exc}"}
+        conectada = self.conectada()
+        try:
+            nome_conta = self.conta_nome() if conectada else ""
+        except Exception:
+            nome_conta = ""
         return {"id": self.id, "nome": self.nome, "descricao": self.descricao, "exemplos": self.exemplos,
                 "ativa": self.ativa(), "status": st, "ajustes": campos, "conta": self.conta,
-                "conectada": self.conectada()}
+                "conectada": conectada, "disponivel": self.disponivel(), "conta_nome": nome_conta,
+                "conta_campo": self.conta_campo}
 
 
 def restaura(trecho: str, original: str) -> str:
@@ -182,7 +204,7 @@ def guardar_ajustes(skill: Skill, valores: dict[str, Any]) -> None:
     atuais = _carregar()["ajustes"].setdefault(skill.id, {})
     for chave, valor in valores.items():
         a = validos.get(chave)
-        if not a:
+        if not a or a.oculto:
             continue
         valor = "" if valor is None else str(valor).strip()[:2000]
         if a.tipo == "senha" and valor == "" and chave not in valores.get("_limpar", []):

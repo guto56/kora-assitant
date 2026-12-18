@@ -47,6 +47,8 @@ def spotify(req: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"access_token": "AT2", "expires_in": 3600})
     if req.headers.get("authorization") != f"Bearer {cena['token_valido']}":
         return httpx.Response(401)
+    if path == "/v1/me" and req.method == "GET":
+        return httpx.Response(200, json={"display_name": "Augusto", "id": "guto56"})
     if path == "/v1/me/player/devices":
         return httpx.Response(200, json={"devices": [{"id": "pc1", "name": "PC do Augusto", "is_active": False},
                                                      {"id": "cel1", "name": "Celular", "is_active": False}]})
@@ -85,35 +87,44 @@ def fala(t: str, estado: dict | None = None) -> str:
 
 
 def conectar(client: TestClient) -> None:
-    client.post("/api/skills/musica", json={"ajustes": {"client_id": "cid123"}})
+    os.environ["SPOTIFY_CLIENT_ID"] = "cid123"   # o app da Kora, no .env do dono
     url = client.post("/api/skills/musica/conectar").json()["url"]
     q = parse_qs(urlsplit(url).query)
     assert url.startswith("https://accounts.spotify.com/authorize?")
     assert q["redirect_uri"] == ["http://127.0.0.1:8000/oauth/musica/callback"]
     assert q["code_challenge_method"] == ["S256"] and len(q["code_challenge"][0]) >= 43
     assert "user-modify-playback-state" in q["scope"][0]
-    r = client.get(f"/oauth/musica/callback?code=COD&state={q['state'][0]}")
-    assert "conta conectada" in r.text, r.text
+    r = client.get(f"/oauth/musica/callback?code=COD&state={q['state'][0]}", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/skills?ok=musica#musica", r.headers
 
 
 def test_sem_configurar() -> None:
     assert fala("toca Legião Urbana") == musica.NAO_CONECTADO
     m = M.para_menu()
-    assert m["conta"] == "oauth" and m["conectada"] is False and "Client ID" in m["status"]["texto"]
+    assert m["conta"] == "oauth" and m["conectada"] is False and m["disponivel"] is False
+    assert m["status"]["texto"] == skills.INDISPONIVEL               # nada técnico na tela
+    assert [a["id"] for a in m["ajustes"]] == ["dispositivo"]       # sem campo de Client ID
     with TestClient(server.app, base_url="http://127.0.0.1:8000") as client:
         r = client.post("/api/skills/musica/conectar")
-        assert r.status_code == 400 and "Client ID" in r.json()["detail"]
+        assert r.status_code == 400 and r.json()["detail"] == skills.INDISPONIVEL
+        # o Client ID não muda pelo menu, só pelo .env
+        client.post("/api/skills/musica", json={"ajustes": {"client_id": "pelo-menu"}})
+        assert M.ajuste("client_id") == ""
 
 
 def test_login_e_token_so_aqui() -> None:
     with TestClient(server.app, base_url="http://127.0.0.1:8000") as client:
         conectar(client)
         # state usado uma vez só
-        r = client.get("/oauth/musica/callback?code=COD&state=qualquer")
-        assert "Não deu para conectar" in r.text
+        r = client.get("/oauth/musica/callback?code=COD&state=qualquer", follow_redirects=False)
+        assert r.status_code == 303 and "erro=" in r.headers["location"]
+        r = client.get("/oauth/musica/callback?error=access_denied", follow_redirects=False)
+        assert "erro=Login+cancelado" in r.headers["location"]
         lista = client.get("/api/skills").json()
         assert "AT1" not in json.dumps(lista) and "RT1" not in json.dumps(lista)
     assert M.conectada() is True and M.status()["pronta"]
+    menu = M.para_menu()
+    assert menu["disponivel"] and menu["conta_nome"] == "Augusto"
     arq = dados.caminho("spotify.json")
     assert oct(arq.stat().st_mode & 0o777) == "0o600"
 

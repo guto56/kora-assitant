@@ -13,7 +13,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import httpx
 
@@ -87,10 +87,28 @@ class Entity:
     words: list[str]
 
 
+class _Bearer(httpx.Auth):
+    """Põe o token em cada pedido. Com login pelo Home Assistant o token vence e é renovado,
+    então ele vem de uma função (provedor) em vez de ficar fixo no cliente."""
+
+    def __init__(self, dono: "HomeAssistant") -> None:
+        self.dono = dono
+
+    async def async_auth_flow(self, request: httpx.Request):
+        try:
+            token = await self.dono.provedor() if self.dono.provedor else self.dono.token
+        except Exception as exc:   # renovar falhou: vira erro de rede, que o resto do código já trata
+            raise httpx.RequestError(f"sem acesso à casa: {exc}", request=request) from exc
+        request.headers["Authorization"] = f"Bearer {token}"
+        yield request
+
+
 class HomeAssistant:
     def __init__(self) -> None:
         self.url = config.HA_URL
         self.token = config.HA_TOKEN
+        self.provedor: Callable[[], Awaitable[str]] | None = None
+        self.transporte: httpx.AsyncBaseTransport | None = None   # testes trocam por um falso
         self.http = self._client()
         self.entities: dict[str, Entity] = {}
         self.loaded_at = 0.0
@@ -98,22 +116,22 @@ class HomeAssistant:
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
-            base_url=self.url or "http://127.0.0.1", timeout=6.0,
-            headers={"Authorization": f"Bearer {self.token}"},
-            limits=httpx.Limits(keepalive_expiry=120),
+            base_url=self.url or "http://127.0.0.1", timeout=6.0, auth=_Bearer(self),
+            limits=httpx.Limits(keepalive_expiry=120), transport=self.transporte,
         )
 
     @property
     def enabled(self) -> bool:
-        return bool(self.url and self.token)
+        return bool(self.url and (self.token or self.provedor))
 
-    async def configurar(self, url: str, token: str) -> None:
-        """Troca o endereço/token sem reiniciar (menu Skills > Casa)."""
+    async def configurar(self, url: str, token: str, provedor: Callable[[], Awaitable[str]] | None = None) -> None:
+        """Troca o endereço e o acesso sem reiniciar (menu Skills > Casa). `provedor` é a função que
+        devolve um token válido quando a casa foi conectada pelo login do Home Assistant."""
         url, token = (url or "").strip().rstrip("/"), (token or "").strip()
-        if (url, token) == (self.url, self.token):
+        if (url, token, provedor) == (self.url, self.token, self.provedor):
             return
         old = self.http
-        self.url, self.token = url, token
+        self.url, self.token, self.provedor = url, token, provedor
         self.http = self._client()
         self.entities, self.loaded_at = {}, 0.0
         try:
@@ -127,7 +145,7 @@ class HomeAssistant:
     async def testar(self) -> str:
         """"ok" ou o motivo do erro, em poucas palavras (aparece no cartão da skill)."""
         if not self.enabled:
-            return "sem endereço ou token"
+            return "não conectada"
         try:
             resp = await self.http.get("/api/")
         except httpx.HTTPError as exc:

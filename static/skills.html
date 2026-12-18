@@ -26,6 +26,10 @@
   .badge.ativa { background: #0f3a2e; color: var(--ok); }
   .badge.desativada { background: #262a33; color: var(--off); }
   .badge.conectar { background: #3a2c0c; color: var(--warn); }
+  .badge.indisponivel { background: #262a33; color: var(--muted); }
+  .conta { margin: 0; font-size: 13.5px; color: #c9cedb; }
+  .conta b { color: var(--text); }
+  .contabox { display: grid; gap: 8px; }
   .desc { margin: 0; color: #c9cedb; font-size: 14px; }
   .status { margin: 0; color: var(--muted); font-size: 12.5px; }
   .exemplos { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -57,7 +61,7 @@
     <a href="/">voltar para a caixinha</a>
   </header>
   <p class="sub">Tudo o que a Kora sabe fazer. Desligue o que não quiser: ela deixa de fazer e avisa numa frase.
-    Contas e tokens ficam só neste computador (pasta .kora), nunca no navegador nem no git.</p>
+    Para usar sua conta, aperte Conectar, entre e autorize. O acesso fica só neste computador.</p>
   <div class="filtros" id="filtros">
     <button data-f="todas" class="on">Todas</button>
     <button data-f="ativa">Ativas</button>
@@ -76,6 +80,7 @@
 
   function situacao(s) {
     if (!s.ativa) return ["desativada", "Desativada"];
+    if (s.conta && s.disponivel === false) return ["indisponivel", "Indisponível"];
     if (s.conectada === false || (s.status && s.status.pronta === false)) return ["conectar", s.conectada === false ? "Precisa conectar conta" : "Precisa de ajuste"];
     return ["ativa", "Ativa"];
   }
@@ -113,11 +118,20 @@
 
   function cartao(s) {
     const [cls, txt] = situacao(s);
-    const conta = s.conta === "oauth";
-    const contaBtns = conta
-      ? (s.conectada ? `<button class="b perigo" data-acao="desconectar">Desconectar conta</button>`
-                     : `<button class="b prim" data-acao="conectar">Conectar conta</button>`)
-      : (s.conectada ? `<button class="b perigo" data-acao="desconectar">Desconectar</button>` : "");
+    let contaBox = "";
+    if (s.conta === "oauth") {
+      if (s.disponivel === false) {
+        contaBox = `<div class="botoes"><button class="b" disabled>Indisponível</button></div>`;
+      } else if (s.conectada) {
+        contaBox = `${s.conta_nome ? `<p class="conta">Conectado como <b>${esc(s.conta_nome)}</b></p>` : `<p class="conta">Conectado</p>`}
+          <div class="botoes"><button class="b perigo" data-acao="desconectar">Desconectar</button></div>`;
+      } else {
+        const c = s.conta_campo;
+        contaBox = `<div class="contabox">${c ? `<label for="${esc(s.id)}-conta">${esc(c.rotulo)}
+            <input type="text" autocomplete="off" inputmode="url" id="${esc(s.id)}-conta" data-conta-campo="${esc(c.id)}" placeholder="${esc(c.placeholder || "")}"></label>` : ""}
+          <div class="botoes"><button class="b prim" data-acao="conectar">Conectar</button></div></div>`;
+      }
+    }
     const form = s.ajustes.length ? `<details${cls === "conectar" && s.ativa ? " open" : ""}><summary>Ajustes</summary>
         <form data-id="${esc(s.id)}">${s.ajustes.map((a) => campo(s, a)).join("")}
           <div class="botoes"><button class="b prim" type="submit">Salvar</button></div></form></details>` : "";
@@ -128,7 +142,7 @@
       ${s.status && s.status.texto ? `<p class="status">${esc(s.status.texto)}</p>` : ""}
       ${s.exemplos.length ? `<ul class="exemplos">${s.exemplos.map((e) => `<li>“${esc(e)}”</li>`).join("")}</ul>` : ""}
       ${form}
-      ${contaBtns ? `<div class="botoes">${contaBtns}</div>` : ""}
+      ${contaBox}
       <div class="msg"></div>
     </article>`;
   }
@@ -173,18 +187,12 @@
     e.target.disabled = true;
     try {
       if (acao === "conectar") {
-        const { url } = await api(`/api/skills/${card.id}/conectar`, {});
-        aviso(card, "Abrindo o login numa nova aba. Depois de entrar, volte aqui.");
-        window.open(url, "_blank", "noopener");
-        const alvo = card.id;
-        let n = 0;
-        const t = setInterval(async () => {
-          if (++n > 100) return clearInterval(t);
-          try {
-            const s = (await api("/api/skills")).skills.find((x) => x.id === alvo);
-            if (s && s.conectada) { clearInterval(t); trocar(s); aviso(document.getElementById(alvo), "Conta conectada."); }
-          } catch {}
-        }, 3000);
+        const extra = {};
+        card.querySelectorAll("[data-conta-campo]").forEach((i) => { extra[i.dataset.contaCampo] = i.value.trim(); });
+        const { url } = await api(`/api/skills/${card.id}/conectar`, extra);
+        aviso(card, "Abrindo o login…");
+        window.location.href = url;   // entra, autoriza e volta para cá já conectada
+        return;
       } else {
         trocar(await api(`/api/skills/${card.id}/desconectar`, {}));
         aviso(document.getElementById(card.id), "Desconectado.");
@@ -199,8 +207,18 @@
     $("filtros").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === e.target));
     desenhar();
   });
-  window.addEventListener("focus", () => { if (!(document.activeElement && document.activeElement.closest && document.activeElement.closest("form"))) carregar(); });
-  carregar();
+  // volta do login: /skills?ok=musica#musica ou /skills?erro=...#musica
+  const volta = new URLSearchParams(location.search);
+  async function mostrarVolta() {
+    await carregar();
+    const alvo = location.hash.slice(1).replace(/[^\w-]/g, "");
+    const card = alvo && document.getElementById(alvo);
+    if (volta.get("ok")) aviso(card, "Conta conectada.");
+    else if (volta.get("erro")) aviso(card, volta.get("erro"), true);
+    if (volta.toString()) history.replaceState(null, "", location.pathname + location.hash);
+  }
+  window.addEventListener("focus", () => { const a = document.activeElement; if (!(a && a.matches && a.matches("input, select, textarea"))) carregar(); });
+  if (volta.toString()) mostrarVolta(); else carregar();
 })();
 </script>
 </body>
