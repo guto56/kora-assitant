@@ -86,7 +86,7 @@ class Tuya:
         self.transporte: httpx.AsyncBaseTransport | None = None   # testes trocam por um falso
         self._http: httpx.AsyncClient | None = None
         self._cache: list[dict[str, Any]] = []
-        self._lido = 0.0
+        self._lido = float("-inf")   # nunca leu (time.monotonic() é pequeno logo depois de ligar o computador)
 
     def _cliente(self) -> httpx.AsyncClient:
         if self._http is None:
@@ -183,14 +183,14 @@ class Tuya:
                 dados.gravar(ARQUIVO, d)
         except ErroTuya:
             pass
-        self._lido = 0
+        self._lido = float("-inf")
 
     def desconectar(self) -> None:
         try:
             dados.caminho(ARQUIVO).unlink()
         except FileNotFoundError:
             pass
-        self._cache, self._lido = [], 0.0
+        self._cache, self._lido = [], float("-inf")
 
     # ---------- aparelhos
     async def atualizar(self, forcar: bool = False) -> list[dict[str, Any]]:
@@ -230,7 +230,7 @@ class Tuya:
         if not re.fullmatch(r"[A-Za-z0-9_-]+", tid):
             raise ErroTuya("aparelho inválido")
         await self.pedir("POST", f"/v1.0/devices/{tid}/commands", {"commands": comandos})
-        self._lido = 0
+        self._lido = float("-inf")
 
     async def ligar(self, d: Dispositivo, ligado: bool) -> None:
         st = getattr(d, "_st", {}) or {}

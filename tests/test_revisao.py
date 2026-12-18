@@ -232,6 +232,33 @@ def test_tools_json_e_mcp_estragados_nao_impedem_de_ligar() -> None:
         config.TOOLS_FILE, config.MCP_FILE = antigo_tools, antigo_mcp
 
 
+def test_logo_depois_de_ligar_o_computador_a_casa_carrega() -> None:
+    """time.monotonic() conta desde que o computador ligou: na caixinha recém-ligada ele é pequeno.
+    "Última leitura = 0" não pode parecer "acabei de ler" (a casa ficava 5 min sem aparelhos)."""
+    import time as _time
+
+    import httpx
+    from kora.integrations import homeassistant
+    estados = [{"entity_id": "light.sala", "state": "off", "attributes": {"friendly_name": "Luz da sala"}}]
+    original = _time.monotonic
+    _time.monotonic = lambda: 12.0          # o computador ligou há 12 segundos
+    try:
+        h = homeassistant.HomeAssistant()
+        chamadas = []
+
+        def casa(req: httpx.Request) -> httpx.Response:
+            chamadas.append(req)
+            if len(chamadas) == 1:            # a casa ainda estava ligando quando a Kora subiu
+                raise httpx.ConnectError("sem resposta", request=req)
+            return httpx.Response(200, json=estados)
+        h.transporte = httpx.MockTransport(casa)
+        asyncio.run(h.configurar("http://casa.local:8123", "token-falso"))
+        asyncio.run(h.refresh())              # tenta de novo no próximo pedido
+        assert "light.sala" in h.entities, h.entities
+    finally:
+        _time.monotonic = original
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):
