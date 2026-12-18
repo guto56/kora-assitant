@@ -357,8 +357,8 @@ class ArCondicionado(Skill):
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
-        self._ultimo = 0.0               # último comando do ar (para "mais frio" sem dizer "ar")
-        self._procurou = 0.0
+        self._ultimo = float("-inf")     # último comando do ar ("mais frio" sem dizer "ar"); -inf: monotonic() é pequeno logo depois de ligar
+        self._procurou = float("-inf")   # nunca procurou: procura já no primeiro pedido
         self._achados: list[gree.Aparelho] = []
         self._procurando = False
         self._erro = ""

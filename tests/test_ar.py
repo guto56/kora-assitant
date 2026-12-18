@@ -345,6 +345,19 @@ def test_menu_procurar_e_esquecer():
     limpar()
 
 
+def test_logo_depois_de_ligar_o_computador():
+    """time.monotonic() é pequeno logo depois de ligar (ex.: CI): "timer de 5 minutos" não pode virar pedido do ar."""
+    real = time.monotonic
+    try:
+        ar.time.monotonic = lambda: 30.0
+        s = ar.ArCondicionado()
+        for frase in ("coloca um timer", "coloca um timer de 5 minutos", "alarme às 6 e meia", "coloca 5", "volume 5"):
+            ctx = Ctx(frase)
+            assert s._e_comigo(ctx) is None, frase
+    finally:
+        ar.time.monotonic = real
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):
