@@ -38,6 +38,45 @@ os dois sozinho, e a página reconecta o microfone e o servidor a cada 3 segundo
 Para desligar: Ctrl+C no terminal.
 Para gravar a sua voz e a da família (melhora o modelo da wake word): http://localhost:8000/gravar.
 
+## Skills (como no app da Alexa)
+
+Tudo o que a Kora sabe fazer está em **http://localhost:8000/skills** (ou no botão "Skills" da
+caixinha). Cada skill é um cartão com o que faz, frases de exemplo e a situação: ativa, desativada ou
+precisa conectar conta. Dá pra ligar e desligar cada uma (desligada, a Kora só avisa numa frase),
+mudar os ajustes e conectar ou desconectar contas.
+
+| Skill | Exemplos | Precisa de |
+| --- | --- | --- |
+| Comandos rápidos | "Kora, para", "mais alto", "mais baixo", "volume 5", "repete" | nada, responde na hora |
+| Timers e alarmes | "timer do arroz de 15 minutos", "quanto falta no timer?", "cancela o timer", "alarme às 6 e meia" | nada: contam e tocam na caixinha, sem internet, e continuam depois de recarregar a página |
+| Hora e data | "que horas são?", "que dia é hoje?" | nada |
+| Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | endereço e token do Home Assistant (passo a passo abaixo) |
+| Pesquisa na web | "quanto tá o dólar?" | `OPENROUTER_API_KEY` |
+| Modo conversa | depois de responder, ela continua ouvindo uns segundos sem precisar dizer "Kora" (anel azul piscando) | nada. Ajuste "sempre" ou "só quando ela perguntar", e quantos segundos |
+
+O que você muda no menu fica em `.kora/skills.json`, neste computador (fora do git, só o seu usuário
+lê). Token e senha nunca voltam para o navegador: o cartão mostra só "guardado". O menu só abre
+pelo próprio computador (localhost) e recusa pedidos vindos de outros sites.
+
+No modo conversa a Kora ignora calada o que não parece ser para ela: silêncio, ruído, "hm" e o que a
+transcrição inventa no silêncio ("obrigado por assistir"). O detector de fala da caixinha já corta o resto.
+
+### Conectar o Home Assistant
+
+1. No Home Assistant, clique no seu nome (canto de baixo) > aba **Segurança** > **Tokens de acesso de
+   longa duração** > **Criar token**. Dê o nome "Kora" e copie o token.
+2. Em http://localhost:8000/skills, no cartão **Casa**, abra **Ajustes**, cole o endereço (ex.:
+   `http://192.168.0.10:8123`) e o token, e clique em **Salvar**. Vale na hora, sem reiniciar.
+3. Teste: "Kora, acende a luz da sala". Os nomes são os que aparecem no Home Assistant.
+
+(`HA_URL` e `HA_TOKEN` no `.env` continuam funcionando; o que for salvo no menu vale mais.)
+
+### Criar uma skill nova
+
+Copie `kora/skills/hora.py` (a mais simples), troque `id`, `nome`, `descricao`, `exemplos` e o
+`responder()`, e registre em `carregar()` no fim de `kora/skills/__init__.py`. Ela aparece sozinha no
+menu e no roteador.
+
 ## A caixinha guarda trechos de áudio (para aprender o "Kora")
 
 Para o "Kora" ficar melhor com o uso, sem você precisar gravar nada, a caixinha guarda **neste computador**
@@ -63,15 +102,17 @@ Quando você pede para explicar, passo a passo, receita ou "fala mais", ela resp
 
 A Kora não chuta. Cada pergunta passa por um roteador (`kora/router.py`) antes do modelo:
 
-1. **Hora e data**: respondidas no próprio servidor, com o relógio de `KORA_TZ`. Zero custo.
-2. **Casa**: comandos claros vão direto para o Home Assistant.
+1. **Skills** (`kora/skills/`): hora, timers, comandos rápidos, casa… respondidas no próprio
+   servidor, sem IA. Zero custo.
+2. **Casa**: comandos claros vão direto para o Home Assistant (skill Casa).
 3. **Coisas que mudam** (preço, cotação, clima, notícia, resultado de jogo, "atualmente"...):
    o modelo responde na mesma chamada com a **pesquisa na web do OpenRouter** ligada
    (motor Exa, modo fast, 3 resultados, US$0,007 por pesquisa) e só com o que achou.
 4. **O resto**: o modelo conversa, recebe a hora certa em toda chamada e tem a ferramenta
    `pesquisar_web` para o que o roteador não reconheceu. Sem ferramenta, diz que não sabe.
 
-Ela também avisa que ainda não tem agenda, e-mail, lembretes nem música, em vez de fingir.
+Se um pedido de timer, lembrete ou música escapar das skills e chegar no modelo, ele diz que não
+entendeu em vez de fingir que fez.
 `KORA_WEB_SEARCH=off` desliga a pesquisa.
 
 ## Chaves
@@ -88,7 +129,10 @@ Com as duas chaves de voz, `KORA_TTS_PROVIDER=elevenlabs` ou `cartesia` escolhe 
 
 - `POST /api/kora` texto → resposta em NDJSON (frases e áudio)
 - `POST /api/kora/voz` áudio WAV 16 kHz em base64 → transcreve e responde do mesmo jeito
-- `GET /api/health` mostra o que está configurado
+- `GET /api/health` mostra o que está configurado (inclui o modo conversa para a caixinha)
+- `GET /skills` menu de skills; `GET /api/skills` lista; `POST /api/skills/{id}` liga/desliga e salva ajustes
+  (`{"ativa": true, "ajustes": {...}}`); `POST /api/skills/{id}/conectar` devolve o endereço de login;
+  `POST /api/skills/{id}/desconectar`; `GET /oauth/{id}/callback` volta do login. Só respondem em localhost.
 - `GET /gravar` e `POST /api/gravar` gravações para treinar a wake word (ficam em `wakeword/dados/gravacoes/`, fora do git)
 - `GET /api/aprender` quantos trechos a caixinha guardou e o que o último retreino decidiu
 - `DELETE /api/aprender` apaga os trechos guardados (`?modelo=true` também volta ao modelo original)
@@ -104,6 +148,8 @@ node tests/wakeword.test.js  # confere que o navegador dá as mesmas notas do tr
 python tests/test_wake_check.py
 python tests/test_resposta.py
 python tests/test_sem_inventar.py
+python tests/test_skills.py     # skills, menu, timers, comandos, casa e modo conversa
+node tests/timers.test.js       # timers da caixinha: vários ao mesmo tempo, sobrevivem a recarregar
 python tests/test_nuvem_mock.py
 python tests/test_aprender.py   # rótulo automático, guardar/apagar, agenda e decisão de troca
 python tests/test_retreino.py   # retreino de verdade com trechos de teste (precisa só de numpy)
@@ -117,8 +163,14 @@ python tests/test_onnx_numpy.py # o leitor de .onnx em numpy dá as mesmas notas
 Pedido (`POST /api/kora/voz`, JSON):
 
 ```json
-{"audio": "<WAV 16 kHz mono PCM16 em base64, até 30 s>", "hint": "", "history": [], "audio_format": "pcm", "wake_check": true}
+{"audio": "<WAV 16 kHz mono PCM16 em base64, até 30 s>", "hint": "", "history": [], "audio_format": "pcm", "wake_check": true,
+ "estado": {"timers": [{"id": "a1", "nome": "arroz", "alarme": false, "fim": 1797560000000}], "tocando": false, "falando": false},
+ "conversa": false}
 ```
+
+`estado` é o que está acontecendo na caixinha (timers correndo, alarme tocando), para "quanto falta?"
+e "para". `conversa: true` quando a fala veio do modo conversa, sem "Kora": se não for para ela, vem
+`{"t":"ignorado"}` e nenhuma resposta.
 
 `wake_check: true` quando o modelo da wake word acordou a caixinha: o áudio começa com o "Kora" e a nuvem
 confere. Se a transcrição não começar com "Kora", vem `{"t":"nowake","d":"<o que ouviu>"}` e um `done` sem resposta.
@@ -133,6 +185,8 @@ Resposta: uma linha JSON por evento (NDJSON), na ordem em que acontecem:
 {"t":"sent","d":"Agora são 19:02."}                             cada frase da resposta
 {"t":"audio","f":"pcm16","sr":24000,"d":"<base64>"}             toque assim que chegar
 {"t":"say","d":"...","why":"..."}                               a voz da nuvem falhou nesta frase
+{"t":"acao","tipo":"timer","id":"a1","nome":"arroz","alarme":false,"fim":<ms>,"dur":900}   ordem para a caixinha
+{"t":"acao","tipo":"cancelar_timer","ids":["a1"]}  {"t":"acao","tipo":"parar"}  {"t":"acao","tipo":"volume","delta":0.2}
 {"t":"done","reply":"...","ms":{"stt":..,"llm_ttft":..,"first_audio":..}}
 ```
 

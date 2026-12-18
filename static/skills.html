@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kora · Skills</title>
+<style>
+  :root { --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e8eaf0; --muted: #8a92a6;
+          --ok: #39e6b0; --off: #6b7280; --warn: #ffb020; --accent: #2e6bff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 48px; }
+  header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 6px; }
+  h1 { font-size: 20px; margin: 0; }
+  a { color: #7fb4ff; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0 0 20px; }
+  .filtros { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+  .filtros button { background: var(--panel); color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; cursor: pointer; font-size: 13px; }
+  .filtros button.on { color: var(--text); border-color: #4a5268; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .card:target { border-color: #4a5268; box-shadow: 0 0 0 2px #2e6bff55; }
+  .topo { display: flex; align-items: flex-start; gap: 10px; }
+  .topo h2 { font-size: 16px; margin: 0; flex: 1; }
+  .badge { font-size: 11.5px; font-weight: 600; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+  .badge.ativa { background: #0f3a2e; color: var(--ok); }
+  .badge.desativada { background: #262a33; color: var(--off); }
+  .badge.conectar { background: #3a2c0c; color: var(--warn); }
+  .desc { margin: 0; color: #c9cedb; font-size: 14px; }
+  .status { margin: 0; color: var(--muted); font-size: 12.5px; }
+  .exemplos { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+  .exemplos li { background: #10131a; border: 1px solid var(--line); border-radius: 8px; padding: 3px 8px; font-size: 12.5px; color: #b5bccb; }
+  .switch { position: relative; width: 44px; height: 24px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; background: #2a2f3a; border-radius: 999px; cursor: pointer; transition: background .2s; }
+  .switch span::after { content: ""; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px; background: #c9cedb; border-radius: 50%; transition: transform .2s; }
+  .switch input:checked + span { background: var(--accent); }
+  .switch input:checked + span::after { transform: translateX(20px); background: #fff; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  form { display: grid; gap: 8px; margin-top: 8px; }
+  label { display: grid; gap: 3px; font-size: 12.5px; color: var(--muted); }
+  input[type=text], input[type=password], select { background: #10131a; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font-size: 14px; width: 100%; }
+  .ajuda { font-size: 11.5px; color: #6f7790; }
+  .botoes { display: flex; gap: 8px; flex-wrap: wrap; }
+  button.b { background: #10131a; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+  button.b.prim { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.b.perigo { color: #ffb3b3; border-color: #5a2a2a; }
+  button.b:disabled { opacity: .5; cursor: default; }
+  .msg { font-size: 12.5px; min-height: 16px; color: var(--muted); }
+  .msg.erro { color: #ff9b9b; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Skills da Kora</h1>
+    <a href="/">voltar para a caixinha</a>
+  </header>
+  <p class="sub">Tudo o que a Kora sabe fazer. Desligue o que não quiser: ela deixa de fazer e avisa numa frase.
+    Contas e tokens ficam só neste computador (pasta .kora), nunca no navegador nem no git.</p>
+  <div class="filtros" id="filtros">
+    <button data-f="todas" class="on">Todas</button>
+    <button data-f="ativa">Ativas</button>
+    <button data-f="conectar">Precisam conectar</button>
+    <button data-f="desativada">Desativadas</button>
+  </div>
+  <div class="grid" id="grid">Carregando…</div>
+</main>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (t) => String(t == null ? "" : t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  let skills = [];
+  let filtro = "todas";
+
+  function situacao(s) {
+    if (!s.ativa) return ["desativada", "Desativada"];
+    if (s.conectada === false || (s.status && s.status.pronta === false)) return ["conectar", s.conectada === false ? "Precisa conectar conta" : "Precisa de ajuste"];
+    return ["ativa", "Ativa"];
+  }
+
+  async function api(url, body) {
+    const r = await fetch(url, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json" },
+                                 body: body === undefined ? undefined : JSON.stringify(body) });
+    let j = null;
+    try { j = await r.json(); } catch {}
+    if (!r.ok) throw new Error((j && j.detail) || "HTTP " + r.status);
+    return j;
+  }
+
+  async function carregar() {
+    try {
+      skills = (await api("/api/skills")).skills;
+      desenhar();
+    } catch (e) { $("grid").textContent = "Não consegui falar com a Kora: " + e.message; }
+  }
+
+  function campo(s, a) {
+    const id = `${s.id}-${a.id}`;
+    let input;
+    if (a.tipo === "opcoes") {
+      input = `<select name="${esc(a.id)}" id="${id}">` + a.opcoes.map((o) =>
+        `<option value="${esc(o.valor)}"${o.valor === a.valor ? " selected" : ""}>${esc(o.rotulo)}</option>`).join("") + "</select>";
+    } else if (a.tipo === "senha") {
+      const ph = a.no_env ? "definido no .env" : a.definido ? "guardado (deixe em branco para manter)" : "";
+      input = `<input type="password" autocomplete="off" name="${esc(a.id)}" id="${id}" placeholder="${esc(ph)}">`;
+    } else {
+      input = `<input type="text" autocomplete="off" name="${esc(a.id)}" id="${id}" value="${esc(a.valor)}">`;
+    }
+    return `<label for="${id}">${esc(a.rotulo)}${input}${a.ajuda ? `<span class="ajuda">${esc(a.ajuda)}</span>` : ""}</label>`;
+  }
+
+  function cartao(s) {
+    const [cls, txt] = situacao(s);
+    const conta = s.conta === "oauth";
+    const contaBtns = conta
+      ? (s.conectada ? `<button class="b perigo" data-acao="desconectar">Desconectar conta</button>`
+                     : `<button class="b prim" data-acao="conectar">Conectar conta</button>`)
+      : (s.conectada ? `<button class="b perigo" data-acao="desconectar">Desconectar</button>` : "");
+    const form = s.ajustes.length ? `<details${cls === "conectar" && s.ativa ? " open" : ""}><summary>Ajustes</summary>
+        <form data-id="${esc(s.id)}">${s.ajustes.map((a) => campo(s, a)).join("")}
+          <div class="botoes"><button class="b prim" type="submit">Salvar</button></div></form></details>` : "";
+    return `<article class="card" id="${esc(s.id)}" data-sit="${cls}">
+      <div class="topo"><h2>${esc(s.nome)}</h2><span class="badge ${cls}">${esc(txt)}</span>
+        <label class="switch" title="Ligar ou desligar"><input type="checkbox" data-acao="ligar"${s.ativa ? " checked" : ""}><span></span></label></div>
+      <p class="desc">${esc(s.descricao)}</p>
+      ${s.status && s.status.texto ? `<p class="status">${esc(s.status.texto)}</p>` : ""}
+      ${s.exemplos.length ? `<ul class="exemplos">${s.exemplos.map((e) => `<li>“${esc(e)}”</li>`).join("")}</ul>` : ""}
+      ${form}
+      ${contaBtns ? `<div class="botoes">${contaBtns}</div>` : ""}
+      <div class="msg"></div>
+    </article>`;
+  }
+
+  function desenhar() {
+    const lista = skills.filter((s) => filtro === "todas" || situacao(s)[0] === filtro);
+    $("grid").innerHTML = lista.length ? lista.map(cartao).join("") : "<p class='sub'>Nenhuma aqui.</p>";
+    if (location.hash) { const el = document.querySelector(location.hash.replace(/[^#\w-]/g, "")); if (el) el.scrollIntoView({ block: "center" }); }
+  }
+
+  function trocar(novo) {
+    skills = skills.map((s) => (s.id === novo.id ? novo : s));
+    desenhar();
+  }
+
+  function aviso(card, texto, erro) {
+    const m = card && card.querySelector(".msg");
+    if (m) { m.textContent = texto; m.classList.toggle("erro", !!erro); }
+  }
+
+  $("grid").addEventListener("change", async (e) => {
+    if (e.target.dataset.acao !== "ligar") return;
+    const card = e.target.closest(".card");
+    try { trocar(await api(`/api/skills/${card.id}`, { ativa: e.target.checked })); }
+    catch (err) { aviso(card, err.message, true); e.target.checked = !e.target.checked; }
+  });
+
+  $("grid").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const form = e.target, card = form.closest(".card");
+    const ajustes = {};
+    new FormData(form).forEach((v, k) => { ajustes[k] = v; });
+    form.querySelector("button[type=submit]").disabled = true;
+    try { trocar(await api(`/api/skills/${card.id}`, { ajustes })); aviso(document.getElementById(card.id), "Salvo."); }
+    catch (err) { aviso(card, err.message, true); form.querySelector("button[type=submit]").disabled = false; }
+  });
+
+  $("grid").addEventListener("click", async (e) => {
+    const acao = e.target.dataset && e.target.dataset.acao;
+    if (acao !== "conectar" && acao !== "desconectar") return;
+    const card = e.target.closest(".card");
+    e.target.disabled = true;
+    try {
+      if (acao === "conectar") {
+        const { url } = await api(`/api/skills/${card.id}/conectar`, {});
+        aviso(card, "Abrindo o login numa nova aba. Depois de entrar, volte aqui.");
+        window.open(url, "_blank", "noopener");
+        const alvo = card.id;
+        let n = 0;
+        const t = setInterval(async () => {
+          if (++n > 100) return clearInterval(t);
+          try {
+            const s = (await api("/api/skills")).skills.find((x) => x.id === alvo);
+            if (s && s.conectada) { clearInterval(t); trocar(s); aviso(document.getElementById(alvo), "Conta conectada."); }
+          } catch {}
+        }, 3000);
+      } else {
+        trocar(await api(`/api/skills/${card.id}/desconectar`, {}));
+        aviso(document.getElementById(card.id), "Desconectado.");
+      }
+    } catch (err) { aviso(card, err.message, true); }
+    e.target.disabled = false;
+  });
+
+  $("filtros").addEventListener("click", (e) => {
+    if (!e.target.dataset.f) return;
+    filtro = e.target.dataset.f;
+    $("filtros").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === e.target));
+    desenhar();
+  });
+  window.addEventListener("focus", () => { if (!(document.activeElement && document.activeElement.closest && document.activeElement.closest("form"))) carregar(); });
+  carregar();
+})();
+</script>
+</body>
+</html>

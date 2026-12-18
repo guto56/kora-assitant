@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+__import__("os").environ.setdefault("KORA_DADOS", __import__("tempfile").mkdtemp(prefix="kora-teste-"))  # não mexe nos seus ajustes
 
 from kora import router  # noqa: E402
 from kora.text import SentenceSplitter  # noqa: E402

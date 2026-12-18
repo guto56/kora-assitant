@@ -1,0 +1,249 @@
+"""Skills da Kora, como no app da Alexa: cada coisa que ela sabe fazer é uma skill, com nome,
+exemplos de frases, liga/desliga, ajustes e, quando precisa, uma conta conectada.
+
+Para criar uma skill nova:
+  1. crie kora/skills/minha.py com uma classe que herda de Skill (veja hora.py, a mais simples);
+  2. implemente responder(ctx): devolva Resposta(...) quando o pedido for dela, ou None;
+  3. registre em carregar() lá embaixo.
+Ela aparece sozinha no menu Skills (/skills) e no roteador, na ordem de `ordem`.
+
+O que fica guardado (ligada/desligada, ajustes, tokens) vai para .kora/ neste computador
+(kora/dados.py). Campo do tipo "senha" nunca volta para o navegador, só "definido: sim/não".
+"""
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass, field
+from typing import Any
+
+from .. import dados
+from ..text import norm
+
+log = logging.getLogger("kora.skills")
+
+ARQUIVO = "skills.json"
+
+
+@dataclass
+class Ctx:
+    """O pedido, já sem o "Kora" do começo."""
+    text: str
+    history: list[dict[str, str]] = field(default_factory=list)
+    estado: dict[str, Any] = field(default_factory=dict)   # o que a caixinha mandou: timers, tocando, falando…
+
+    @property
+    def t(self) -> str:
+        return norm(self.text)
+
+    def ultima_resposta(self) -> str:
+        for msg in reversed(self.history):
+            if msg.get("role") == "assistant" and msg.get("content"):
+                return str(msg["content"])
+        return ""
+
+
+@dataclass
+class Resposta:
+    fala: str = ""                                          # vazio = não fala nada (ex.: "para", "mais alto")
+    acoes: list[dict[str, Any]] = field(default_factory=list)   # ordens para a caixinha (timer, volume, parar…)
+    rota: str = "local"                                     # "local" responde aqui; "web" manda pesquisar
+
+
+@dataclass
+class Ajuste:
+    id: str
+    rotulo: str
+    tipo: str = "texto"                  # texto | senha | opcoes
+    env: str = ""                        # variável do .env usada quando o campo está vazio
+    padrao: str = ""
+    ajuda: str = ""
+    opcoes: list[tuple[str, str]] = field(default_factory=list)
+
+
+class Skill:
+    id = ""
+    nome = ""
+    descricao = ""
+    exemplos: list[str] = []
+    ordem = 50
+    ajustes: list[Ajuste] = []
+    conta = ""                           # "oauth" quando tem botão Conectar conta
+    padrao_ativa = True
+    no_roteador = True                   # False: skill da caixinha (modo conversa), não responde pedidos
+
+    # ---------- pedidos
+    def reconhece(self, ctx: Ctx) -> bool:
+        """O pedido é desta skill? Usado para avisar quando ela está desligada."""
+        return False
+
+    async def responder(self, ctx: Ctx) -> Resposta | None:
+        return None
+
+    # ---------- menu
+    def status(self) -> dict[str, Any]:
+        """{"pronta": bool, "texto": "..."}: o que aparece no cartão."""
+        return {"pronta": True, "texto": ""}
+
+    def conectada(self) -> bool | None:
+        """None quando a skill não tem conta."""
+        return None
+
+    async def conectar(self, base_url: str) -> str:
+        """Devolve o endereço de login (OAuth)."""
+        raise RuntimeError("Esta skill não tem conta para conectar.")
+
+    async def callback(self, code: str, state: str, base_url: str) -> None:
+        """Volta do login (OAuth): troca o código pelo token."""
+        raise RuntimeError("Esta skill não tem conta para conectar.")
+
+    async def desconectar(self) -> None:
+        return None
+
+    async def ao_mudar(self) -> None:
+        """Chamada depois que os ajustes mudam."""
+        return None
+
+    # ---------- ajustes guardados
+    def ajuste(self, chave: str) -> str:
+        valor = str(_carregar()["ajustes"].get(self.id, {}).get(chave) or "").strip()
+        if valor:
+            return valor
+        aj = next((a for a in self.ajustes if a.id == chave), None)
+        if aj and aj.env:
+            v = os.getenv(aj.env, "").strip()
+            if v:
+                return v
+        return aj.padrao if aj else ""
+
+    def ativa(self) -> bool:
+        return bool(_carregar()["ativas"].get(self.id, self.padrao_ativa))
+
+    def para_menu(self) -> dict[str, Any]:
+        guardados = _carregar()["ajustes"].get(self.id, {})
+        campos = []
+        for a in self.ajustes:
+            campo: dict[str, Any] = {"id": a.id, "rotulo": a.rotulo, "tipo": a.tipo, "ajuda": a.ajuda,
+                                     "opcoes": [{"valor": v, "rotulo": r} for v, r in a.opcoes]}
+            if a.tipo == "senha":
+                campo["definido"] = bool(self.ajuste(a.id))
+                campo["no_env"] = bool(a.env and os.getenv(a.env, "").strip() and not guardados.get(a.id))
+            else:
+                campo["valor"] = self.ajuste(a.id)
+            campos.append(campo)
+        try:
+            st = self.status()
+        except Exception as exc:  # um cartão com erro não pode derrubar o menu
+            st = {"pronta": False, "texto": f"erro: {exc}"}
+        return {"id": self.id, "nome": self.nome, "descricao": self.descricao, "exemplos": self.exemplos,
+                "ativa": self.ativa(), "status": st, "ajustes": campos, "conta": self.conta,
+                "conectada": self.conectada()}
+
+
+# ---------------------------------------------------------------- guardar
+_cache: dict[str, Any] | None = None
+
+
+def _carregar() -> dict[str, Any]:
+    global _cache
+    if _cache is None:
+        d = dados.ler(ARQUIVO, {})
+        _cache = {"ativas": dict(d.get("ativas") or {}), "ajustes": dict(d.get("ajustes") or {})}
+    return _cache
+
+
+def _salvar() -> None:
+    dados.gravar(ARQUIVO, _carregar())
+
+
+def recarregar() -> None:
+    """Esquece o que está em memória (os testes trocam a pasta)."""
+    global _cache
+    _cache = None
+
+
+def ligar(skill_id: str, ativa: bool) -> None:
+    _carregar()["ativas"][skill_id] = bool(ativa)
+    _salvar()
+
+
+def guardar_ajustes(skill: Skill, valores: dict[str, Any]) -> None:
+    validos = {a.id: a for a in skill.ajustes}
+    atuais = _carregar()["ajustes"].setdefault(skill.id, {})
+    for chave, valor in valores.items():
+        a = validos.get(chave)
+        if not a:
+            continue
+        valor = "" if valor is None else str(valor).strip()[:2000]
+        if a.tipo == "senha" and valor == "" and chave not in valores.get("_limpar", []):
+            continue  # senha em branco no formulário = manter a que já existe
+        if a.opcoes and valor and valor not in {v for v, _ in a.opcoes}:
+            continue
+        atuais[chave] = valor
+    for chave in valores.get("_limpar", []) or []:
+        if chave in validos:
+            atuais.pop(chave, None)
+    _salvar()
+
+
+# ---------------------------------------------------------------- registro
+REGISTRO: list[Skill] = []
+
+
+def registrar(skill: Skill) -> Skill:
+    REGISTRO[:] = [s for s in REGISTRO if s.id != skill.id] + [skill]
+    REGISTRO.sort(key=lambda s: s.ordem)
+    return skill
+
+
+def get(skill_id: str) -> Skill | None:
+    return next((s for s in REGISTRO if s.id == skill_id), None)
+
+
+def ativa(skill_id: str) -> bool:
+    s = get(skill_id)
+    return bool(s and s.ativa())
+
+
+def desligada_msg(skill: Skill) -> str:
+    return f"A skill {skill.nome} está desligada. Dá pra ligar no menu Skills."
+
+
+async def atender(ctx: Ctx) -> Resposta | None:
+    """Passa o pedido pelas skills, na ordem. A primeira que responder ganha."""
+    for skill in REGISTRO:
+        if not skill.no_roteador:
+            continue
+        if not skill.ativa():
+            try:
+                if skill.reconhece(ctx):
+                    return Resposta(desligada_msg(skill))
+            except Exception:
+                log.exception("skill %s: reconhece falhou", skill.id)
+            continue
+        try:
+            r = await skill.responder(ctx)
+        except Exception:
+            log.exception("skill %s falhou", skill.id)
+            return Resposta(f"A skill {skill.nome} teve um problema agora.")
+        if r is not None:
+            return r
+    return None
+
+
+async def iniciar() -> None:
+    """Na subida do servidor: aplica os ajustes guardados (ex.: endereço do Home Assistant)."""
+    for skill in REGISTRO:
+        try:
+            await skill.ao_mudar()
+        except Exception:
+            log.exception("skill %s: ao iniciar", skill.id)
+
+
+def carregar() -> None:
+    from . import casa, comandos, conversa, hora, pesquisa, timers
+    for mod in (comandos, timers, hora, casa, pesquisa, conversa):
+        registrar(mod.SKILL)
+
+
+carregar()

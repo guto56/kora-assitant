@@ -1,8 +1,9 @@
 """Primary engine: decides, per utterance, the cheapest path that answers it.
 
-  1. Local intents      — clock/date/etc. Pure Python, ~0 ms, no tokens.
-  2. Direct integrations — clear Home Assistant commands, matched against
-                           cached entity names. One HTTP call, no tokens.
+  1. Skills             — hora, comandos, timers, clima, lembretes, casa…
+                           (kora/skills/). Pure Python or one HTTP call, no tokens.
+                           Uma skill desligada no menu só avisa que está desligada.
+  2. (Home Assistant direto agora é a skill "casa".)
   3. Web search          — perguntas sobre coisas que mudam (preço, cotação, clima,
                            notícia, resultado de jogo...) vão direto para o LLM com a
                            pesquisa na web ligada: responde só com o que achou.
@@ -22,7 +23,7 @@ from typing import Any, Awaitable, Callable
 from . import config
 from .integrations.homeassistant import ha
 from .registry import Tool, registry
-from .text import data_extenso, hora_falada, norm, now
+from .text import data_extenso, norm, now
 
 SYSTEM_PROMPT = (
     "Você é Kora, assistente de voz doméstica. Fale em pt-BR natural, sem markdown, listas, "
@@ -31,8 +32,10 @@ SYSTEM_PROMPT = (
     "e a data certas estão na mensagem do sistema logo antes da pergunta: use só elas. Para "
     "qualquer coisa que muda com o tempo ou que você não sabe com certeza, use a ferramenta "
     "pesquisar_web. Se não tiver ferramenta ou o resultado não responder, diga que não sabe ou "
-    "que não encontrou, numa frase. Você não tem acesso a agenda, e-mail, mensagens, contatos, "
-    "lembretes, alarmes nem música: se pedirem, diga que ainda não faz isso. Nunca diga que fez "
+    "que não encontrou, numa frase. Timers, alarmes, lembretes, listas, clima, música, agenda e "
+    "casa são feitos por outras partes da Kora antes de chegar em você: se um pedido desses chegou "
+    "aqui, diga que não entendeu e peça para repetir de outro jeito, sem fingir que fez. Você não "
+    "tem acesso a e-mail, mensagens nem contatos. Nunca diga que fez "
     "uma ação ou consultou algo sem ter usado uma ferramenta. Se faltar informação, pergunte de "
     "forma breve."
 )
@@ -103,49 +106,12 @@ class Route:
     reply: str | None = None
     tools: list[Tool] = field(default_factory=list)
     context: list[str] = field(default_factory=list)
+    acoes: list[dict[str, Any]] = field(default_factory=list)  # ordens para a caixinha (timer, volume…)
+    skill: str = ""
 
 
-# ---------- 1. local intents ----------
-LocalHandler = Callable[[str, list[dict[str, str]]], Awaitable[str | None]]
-_LOCAL: list[tuple[re.Pattern[str], LocalHandler]] = []
-
-
-def local_intent(pattern: str):
-    def deco(fn: LocalHandler) -> LocalHandler:
-        _LOCAL.append((re.compile(pattern), fn))
-        return fn
-    return deco
-
-
-@local_intent(r"(^|\b(sabe|me diz|me fala|diz|fala|voce sabe|kora|cora) )(que|q) ?horas?( (sao|e))?( agora)?( por favor)?$"
-              r"|^(me )?(diz|fala) (as|a) horas?( por favor)?$|^horas?$|^(que|qual) (e )?a hora( agora)?$")
-async def _hora(_t, _h):
-    dt = now()
-    if dt.hour == 0 and dt.minute == 0:
-        return "É meia-noite."
-    if dt.minute == 0:
-        return "É uma hora." if dt.hour == 1 else f"São {dt.hour} horas."
-    return f"Agora é {hora_falada(dt)}." if dt.hour in (0, 1) else f"Agora são {hora_falada(dt)}."
-
-
-@local_intent(r"^(que|qual) (dia|data) (e|eh) hoje$|^(qual )?(a )?data de hoje$|^hoje e (que|qual) dia$|^que dia (e )?hoje$")
-async def _data(_t, _h):
-    return f"Hoje é {data_extenso()}."
-
-
-@local_intent(r"^(que|qual) dia da semana (e )?hoje$")
-async def _semana(_t, _h):
-    return f"Hoje é {data_extenso().split(',')[0]}."
-
-
-@local_intent(r"^(repete|repita|fala de novo|o que voce disse)$")
-async def _repete(_t, history):
-    for msg in reversed(history):
-        if msg.get("role") == "assistant" and msg.get("content"):
-            return msg["content"]
-    return "Ainda não falei nada."
-
-
+# ---------- 1. skills (kora/skills/): hora, comandos, timers, casa… ----------
+# Cada skill responde na hora o que é dela, sem IA. Desligada no menu Skills, ela só avisa.
 # ---------- meta-tool: lets the LLM pull tools that keywords missed ----------
 def search_tools(query: str) -> tuple[list[Tool], str]:
     """Used by the turn loop: found tools are added to the next LLM call."""
@@ -184,31 +150,25 @@ META_TOOL = Tool(
 )
 
 
-async def route(text: str, history: list[dict[str, str]]) -> Route:
-    t = norm(text)
-    for pattern, handler in _LOCAL:
-        if pattern.search(t):
-            reply = await handler(t, history)
-            if reply:
-                return Route("local", reply=reply)
+async def route(text: str, history: list[dict[str, str]], estado: dict[str, Any] | None = None) -> Route:
+    from . import skills
+    r = await skills.atender(skills.Ctx(text, history, estado or {}))
+    if r is not None:
+        if r.rota == "web":
+            return Route("web", skill="pesquisa")
+        return Route("local", reply=r.fala or None, acoes=r.acoes)
 
-    direct = await ha.try_direct(text)
-    if direct:
-        return Route("direct", reply=direct)
-
-    if needs_web(text):
-        return Route("web")
-
+    casa = skills.ativa("casa") and ha.enabled
     tools = [tool for tool in registry.select(text, config.MAX_TOOLS_PER_CALL)
-             if tool.group not in ("meta", "web")]
+             if tool.group not in ("meta", "web") and (casa or tool.group != "ha")]
     context: list[str] = []
     if any(tool.group == "ha" for tool in tools):
         hint = ha.candidates_hint(text)
         if hint:
             context.append(hint)
-    if not tools and any(t.group not in ("meta", "web") for t in registry.tools.values()):
+    if not tools and any(t.group not in ("meta", "web", "ha") or casa for t in registry.tools.values()):
         tools = [META_TOOL]
-    if config.WEB_SEARCH:
+    if config.WEB_SEARCH and skills.ativa("pesquisa"):
         tools.append(WEB_TOOL)  # o modelo pesquisa o que o roteador não reconheceu, em vez de chutar
     return Route("llm", tools=tools, context=context)
 

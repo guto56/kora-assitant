@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+os.environ.setdefault("KORA_DADOS", __import__("tempfile").mkdtemp(prefix="kora-teste-"))  # não mexe nos seus ajustes
 WAV = (ROOT / "tests" / "fixtures" / "fala-kora.wav").read_bytes()
 
 
