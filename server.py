@@ -32,7 +32,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from kora import aprender, config, llm, router, seguranca, skills, stt, tts
+from kora import aprender, config, llm, protecao, router, seguranca, skills, stt, tts
 from kora.integrations import homeassistant, mcp_bridge, webhooks
 from kora.integrations.homeassistant import ha
 from kora.skills import lembretes
@@ -70,13 +70,14 @@ async def lifespan(_app: FastAPI):
     await tts.http.aclose()
 
 
-app = FastAPI(title="Kora", lifespan=lifespan)
+# Sem /docs nem /openapi.json: a lista de rotas não fica exposta.
+app = FastAPI(title="Kora", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=config.BASE_DIR / "static"), name="static")
 
 
 class CommandRequest(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
-    history: list[dict[str, str]] = []
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=40)
     tts: Literal["server", "browser"] = "server"
     audio_format: Literal["mp3", "pcm"] = "mp3"  # a caixinha pede "pcm"
     # O que está acontecendo na caixinha: timers correndo, se algo está tocando/falando.
@@ -88,7 +89,7 @@ class CommandRequest(BaseModel):
 class VoiceRequest(BaseModel):
     audio: str = Field(min_length=100, max_length=1_400_000)  # base64 de WAV 16 kHz mono, até ~30 s
     hint: str = Field("", max_length=2000)  # o que o Chrome entendeu (reserva se a transcrição falhar)
-    history: list[dict[str, str]] = []
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=40)
     tts: Literal["server", "browser"] = "server"
     audio_format: Literal["mp3", "pcm"] = "pcm"
     # True quando quem acordou foi o modelo de wake word: a transcrição precisa
@@ -385,7 +386,7 @@ async def ndjson(req: CommandRequest, wav: bytes | None = None, hint: str = "",
 
 class FalaRequest(BaseModel):
     """O que a caixinha manda para ouvir um lembrete: o mesmo formato de áudio dos pedidos."""
-    history: list[dict[str, str]] = []
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=40)
     tts: Literal["server", "browser"] = "server"
     audio_format: Literal["mp3", "pcm"] = "mp3"
     estado: dict[str, Any] = {}
@@ -569,7 +570,9 @@ async def gravar_save(req: GravacaoRequest):
     if not 0.3 <= seconds <= 10:
         raise HTTPException(400, "gravação curta ou longa demais")
     pasta = GRAVACOES / req.pessoa / req.tipo
-    pasta.mkdir(parents=True, exist_ok=True)
+    from kora.dados import pasta_privada
+    for p in (GRAVACOES.parent, GRAVACOES, GRAVACOES / req.pessoa, pasta):  # vozes da família: só o seu usuário lê
+        pasta_privada(p)
     nome = pasta / f"{time.strftime('%Y%m%d-%H%M%S')}-{int(time.perf_counter() * 1000) % 1000:03d}.wav"
     nome.write_bytes(wav)
     return {"ok": True, "total": len(list(pasta.glob("*.wav")))}
@@ -660,6 +663,10 @@ class GuardaSkills:
 
 
 app.add_middleware(GuardaSkills)
+# Por fora de tudo: só localhost (ou KORA_HOSTS), nada de outros sites, limite de tamanho e de
+# pedidos, cabeçalhos contra clickjacking (kora/protecao.py).
+app.add_middleware(protecao.Guarda)
+limite = protecao.limite
 
 
 def _base_local(request: Request) -> str:

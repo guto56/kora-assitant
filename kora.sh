@@ -7,6 +7,9 @@
 set -u
 cd "$(dirname "$0")"
 PORTA="${KORA_PORT:-8000}"
+# Só este computador ouve a Kora. Para a caixinha de verdade em outro aparelho da rede, use
+# KORA_HOST=0.0.0.0 e ponha o endereço dela em KORA_HOSTS no .env (veja "Segurança" no README).
+HOST="${KORA_HOST:-127.0.0.1}"
 URL="http://localhost:$PORTA/"
 PERFIL="$HOME/.kora-caixinha-chrome"   # perfil só da Kora: não mexe no seu Chrome normal
 
@@ -52,7 +55,7 @@ PIDS=""
 parar() {
   echo; echo "Desligando a Kora…"
   [ -n "$PIDS" ] && kill $PIDS 2>/dev/null
-  pkill -f -- "uvicorn server:app --host 127.0.0.1 --port $PORTA" 2>/dev/null
+  pkill -f -- "uvicorn server:app --host $HOST --port $PORTA" 2>/dev/null
   pkill -f -- "--user-data-dir=$PERFIL" 2>/dev/null
   exit 0
 }
@@ -62,7 +65,7 @@ trap parar INT TERM
 (
   while true; do
     garantir_aprender
-    .venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port "$PORTA"
+    .venv/bin/python -m uvicorn server:app --host "$HOST" --port "$PORTA"
     echo "O servidor caiu. Religando em 2 segundos…"
     sleep 2
   done
