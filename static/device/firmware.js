@@ -33,6 +33,8 @@
   /* ---------------------------------------------------------------- estado */
   const S = {
     on: false, muted: false, error: "",
+    wantOn: true,            // como uma Alexa: liga sozinha e volta ligada depois de qualquer queda
+    booting: false, server: true, soundLocked: false,
     ctx: null, mic: null, speaker: null, vad: null, seg: null,
     health: null,
     capture: null,           // {from, hint, wakeKey, noWake, t}
@@ -55,9 +57,12 @@
   const LABELS = {
     off: "Desligada", boot: "Ligando…", idle: "Diga “Kora”", armed: "Pode falar…", followup: "Pode responder…",
     capturing: "Ouvindo…", thinking: "Pensando…", speaking: "Falando…", muted: "Microfone desligado", error: "Erro",
+    offline: "Sem conexão com o servidor, tentando de novo…", locked: "Toque em qualquer lugar para liberar o som",
   };
   function state() {
-    if (!S.on) return S.error ? "error" : "off";
+    if (!S.on) return S.error ? "error" : S.wantOn ? "boot" : "off";
+    if (!S.server) return "offline";
+    if (S.soundLocked) return "locked";
     if (S.muted) return "muted";
     if (S.capture) return "capturing";
     if (S.speaker && S.speaker.speaking) return "speaking";
@@ -70,6 +75,7 @@
     const st = state();
     document.body.dataset.state = st;
     $("status").textContent = st === "error" ? S.error : LABELS[st];
+    $("power").textContent = S.wantOn ? "Desligar" : "Ligar a Kora";
   }
 
   /* ---------------------------------------------------------------- histórico (30 min, como a página clássica) */
@@ -93,45 +99,103 @@
 
   /* ---------------------------------------------------------------- ligar */
   async function powerOn() {
-    if (S.on) return;
+    if (S.on || S.booting) return;
+    S.wantOn = true;
+    S.booting = true;
+    try { await boot(); } finally { S.booting = false; }
+  }
+
+  async function boot() {
     S.error = "";
     document.body.dataset.state = "boot";
     $("status").textContent = LABELS.boot;
     try {
       S.ctx = new (window.AudioContext || window.webkitAudioContext)();
-      await S.ctx.resume();
+      S.ctx.onstatechange = () => { S.soundLocked = S.ctx && S.ctx.state !== "running" && S.ctx.state !== "closed"; };
+      // Sem um clique o Chrome pode deixar o som suspenso: tenta já e de novo no primeiro toque/tecla.
+      // No modo caixinha (README) o Chrome abre com --autoplay-policy=no-user-gesture-required e nem precisa.
+      await Promise.race([S.ctx.resume(), new Promise((r) => setTimeout(r, 300))]);
       S.speaker = new Speaker(S.ctx, $("player"));
       S.speaker.setVolume(settings.volume);
       S.speaker.onSpeaking = onSpeaking;
       S.mic = new Mic(S.ctx);
       await S.mic.start();
+      S.ctx.resume().catch(() => {});
+      S.soundLocked = S.ctx.state !== "running";
+      const track = S.mic.stream.getAudioTracks()[0];
+      if (track) track.onended = () => { if (S.on) restart("o microfone caiu"); };
     } catch (e) {
-      S.error = e.name === "NotAllowedError" ? "Sem permissão de microfone" : "Microfone: " + e.message;
-      log(S.error);
+      S.error = e.name === "NotAllowedError" ? "Sem permissão de microfone: libere no cadeado da barra de endereço"
+        : e.name === "NotFoundError" ? "Nenhum microfone encontrado, tentando de novo…" : "Microfone: " + e.message;
+      if (S.error !== S.lastError) log(S.error);
+      S.lastError = S.error;
+      release();
       render();
       return;
     }
+    S.lastError = "";
     S.seg = new Segmenter({ endSilenceMs: +settings.endSilence });
     S.vad = await loadVad();
     S.mic.onFrame = (data, i) => { S.queue.push([data, i]); pumpVad(); };
+    if (!S.wantOn) { release(); render(); return; }   // desligaram enquanto ligava
     S.on = true;
     $("power").textContent = "Desligar";
     panel();
     Ear.start();
     beep(660, 90); setTimeout(() => beep(990, 110), 110);
     log(`Caixinha ligada. VAD: ${S.vad.name}. Eco do navegador: ${S.mic.echoCancellation === false ? "desligado" : "ligado"}.`);
+    if (S.soundLocked) log("O Chrome segurou o som até o primeiro toque na página (no modo caixinha isso não acontece).");
     render();
   }
 
-  function powerOff() {
+  function release() {
     interrupt();
     Ear.stop();
-    if (S.mic && S.mic.stream) S.mic.stream.getTracks().forEach((t) => t.stop());
-    if (S.ctx) S.ctx.close().catch(() => {});
-    Object.assign(S, { on: false, ctx: null, mic: null, speaker: null, capture: null, armedUntil: 0, followUpUntil: 0, queue: [] });
+    if (S.mic && S.mic.stream) S.mic.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    if (S.ctx) { S.ctx.onstatechange = null; S.ctx.close().catch(() => {}); }
+    Object.assign(S, { on: false, ctx: null, mic: null, speaker: null, capture: null, armedUntil: 0, followUpUntil: 0,
+                       queue: [], soundLocked: false });
+  }
+
+  function powerOff() {
+    S.wantOn = false;           // só o botão desliga; recarregou a página, liga de novo
+    release();
     $("power").textContent = "Ligar a Kora";
     render();
   }
+
+  function restart(why) {
+    log(`Religando: ${why}.`);
+    release();
+    setTimeout(powerOn, 500);
+  }
+
+  /* Vigia: mantém a caixinha ligada e o servidor conectado, como uma Alexa. */
+  async function watchdog() {
+    if (S.wantOn && !S.on && !S.booting) powerOn();
+    if (S.on && S.mic && S.mic.stream && !S.mic.stream.active) restart("o microfone parou");
+    else if (S.on && S.ctx && S.ctx.state === "closed") restart("o áudio fechou");
+    else if (S.on && S.ctx && S.ctx.state !== "running") S.ctx.resume().catch(() => {});
+    const was = S.server;
+    try {
+      const r = await fetch("/api/health", { cache: "no-store", signal: AbortSignal.timeout(4000) });
+      if (!r.ok) throw new Error(r.status);
+      S.health = await r.json();
+      S.server = true;
+      if (!was) { log("Servidor de volta."); panel(); }
+    } catch {
+      S.server = false;
+      if (was) log("Sem conexão com o servidor. Tento de novo a cada 3 segundos.");
+    }
+    render();
+  }
+
+  // O primeiro toque ou tecla em qualquer lugar libera o som se o Chrome tiver segurado.
+  const unlock = () => {
+    if (S.ctx && S.ctx.state !== "running") S.ctx.resume().then(() => { S.soundLocked = false; render(); }).catch(() => {});
+    if (S.wantOn && !S.on && !S.booting) powerOn();
+  };
+  ["pointerdown", "keydown", "touchstart"].forEach((ev) => window.addEventListener(ev, unlock, { capture: true }));
 
   async function loadVad() {
     try {
@@ -544,7 +608,7 @@
   }
 
   /* ---------------------------------------------------------------- início */
-  $("power").onclick = () => (S.on ? powerOff() : powerOn());
+  $("power").onclick = () => (S.wantOn ? powerOff() : powerOn());
   $("action").onclick = action;
   $("mute").onclick = toggleMute;
   $("volUp").onclick = () => setVolume(settings.volume + 0.1);
@@ -561,6 +625,11 @@
   setInterval(render, 500);
   render();
   loadHealth();
+  powerOn();                       // liga sozinha ao abrir ou recarregar
+  setInterval(watchdog, 3000);
+  window.addEventListener("online", watchdog);
+  navigator.mediaDevices && navigator.mediaDevices.addEventListener &&
+    navigator.mediaDevices.addEventListener("devicechange", () => setTimeout(watchdog, 500));
 
   window.KoraDevice = { S, settings, powerOn, powerOff, action, finish, send };   // para depurar no console
 })();

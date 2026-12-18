@@ -29,7 +29,22 @@ cp .env.example .env   # e preencha as chaves que tiver
 uvicorn server:app --reload
 ```
 
-Abra http://localhost:8000 no Chrome e clique em **Ligar a Kora**.
+Abra http://localhost:8000 no Chrome. A Kora liga sozinha, como uma Alexa: ao abrir, ao
+recarregar, se o microfone cair ou se o servidor reiniciar (tenta de novo a cada 3 segundos).
+Só o botão **Desligar** desliga, e recarregar a página liga de novo.
+
+No Chrome normal sobra um clique: ele segura o som até o primeiro toque ou tecla na página
+(regra de autoplay do navegador), e na primeira vez pede a permissão do microfone.
+
+### Modo caixinha (sem nenhum clique)
+
+```bash
+./caixinha.sh
+```
+
+Abre o Chrome em tela cheia num perfil só da Kora, com o som e o microfone liberados
+(`--autoplay-policy=no-user-gesture-required` e `--use-fake-ui-for-media-stream`), espera o
+servidor subir e reabre sozinho se o Chrome fechar. Para sair: Ctrl+C no terminal e Cmd+Q.
 A página antiga continua em http://localhost:8000/classico.
 
 ## Tamanho das respostas
