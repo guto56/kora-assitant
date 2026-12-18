@@ -179,8 +179,10 @@
         if (window.MediaSource && MediaSource.isTypeSupported("audio/mpeg")) {
           const ms = new MediaSource();
           this.mp3.ms = ms;
-          this.el.src = URL.createObjectURL(ms);
+          const url = this.objectUrl(ms);
+          this.el.src = url;
           ms.addEventListener("sourceopen", () => {
+            if (this.url === url) this.releaseUrl();   // já ligado ao <audio>: o endereço pode ser solto
             if (!this.mp3 || this.mp3.ms !== ms) return;
             this.mp3.sb = ms.addSourceBuffer("audio/mpeg");
             this.mp3.sb.mode = "sequence";
@@ -220,7 +222,7 @@
     end() {
       this.ended = true;
       if (this.mp3 && !this.mp3.ms && this.mp3.queue.length) {   // sem MediaSource: toca o arquivo inteiro
-        this.el.src = URL.createObjectURL(new Blob(this.mp3.queue, { type: "audio/mpeg" }));
+        this.el.src = this.objectUrl(new Blob(this.mp3.queue, { type: "audio/mpeg" }));
         this.mp3.queue = [];
         this.playEl();
       }
@@ -247,10 +249,23 @@
       speechSynthesis.speak(u);
     }
 
+    /* Cada resposta em MP3 cria um endereço blob: para o áudio dela. Sem soltar, o navegador
+       guarda o áudio de todas as respostas até a página fechar (a caixinha fica dias aberta). */
+    objectUrl(obj) {
+      this.releaseUrl();
+      this.url = URL.createObjectURL(obj);
+      return this.url;
+    }
+
+    releaseUrl() {
+      if (this.url) { URL.revokeObjectURL(this.url); this.url = null; }
+    }
+
     stop() {
       for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} }
       try { this.el.pause(); } catch {}
       if (this.el.src) { this.el.removeAttribute("src"); this.el.load(); }
+      this.releaseUrl();
       if ("speechSynthesis" in window) speechSynthesis.cancel();
       this.keep = [];
       this.reset();
