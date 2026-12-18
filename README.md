@@ -65,6 +65,7 @@ mudar os ajustes e conectar ou desconectar contas.
 | Cotação de moedas | "quanto tá o dólar?", "cotação do euro", "quanto vale o bitcoin?", "converte 50 dólares em reais" | nada: AwesomeAPI, grátis e sem conta. Se ela falhar, tenta pela pesquisa na web |
 | Wikipédia | "quem foi Santos Dumont?", "quem é Caetano Veloso?", "o que foi a Revolução Francesa?", "me fala sobre capivaras" | nada: lê o começo do verbete da Wikipédia em português. Se não achar, segue para a pesquisa/IA |
 | Notícias | "quais as notícias?", "últimas notícias", "manchetes de hoje" | nada: manchetes da Agência Brasil (RSS aberto). Dá pra trocar o feed e quantas manchetes no menu |
+| Rádio e sons para dormir | "toca a rádio Jovem Pan", "toca uma rádio de rock", "som de chuva por 30 minutos", "ruído branco a noite toda", "desliga a rádio em 20 minutos", "que rádio é essa?" | nada: rádios do catálogo aberto radio-browser.info (grátis, sem conta), tocadas na própria caixinha. Chuva, mar, ventilador e ruído branco/rosa/marrom são gerados na caixinha, sem internet (sem tempo dito, desligam em 1 hora). Rádio favorita no menu |
 | Pesquisa na web | "quanto tá a gasolina?", "quem ganhou o jogo do Flamengo?", "notícias do Flamengo" | `OPENROUTER_API_KEY` |
 | Modo conversa | "Kora, modo conversa" liga uma conversa livre: você fala à vontade sem dizer "Kora" por até 3 minutos (anel rosa e o tempo que falta na tela). "Encerra a conversa", "chega de conversa" ou "para" desliga | nada |
 
@@ -289,11 +290,13 @@ python tests/test_ar.py         # ar Gree simulado (firmware antigo e novo): ach
 python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)
 python tests/test_alexa_locais.py  # contas, conversões, datas e feriados, sorteios e hora em outras cidades
 python tests/test_alexa_web.py  # moedas, Wikipédia e notícias com os serviços simulados (sem internet)
+python tests/test_radio.py      # rádio (radio-browser simulado) e sons para dormir
 python tests/test_lembretes_listas.py  # lembretes (guardar, tocar na hora, reiniciar) e listas
 python tests/test_musica.py     # Spotify simulado: login PKCE, tocar, pausar, sem aparelho, sem Premium
 python tests/test_bomdia_agenda.py  # rotina de bom dia e Google Agenda simulados
 python tests/test_casa_login.py # Home Assistant simulado: Conectar, login, renovar e desconectar
 node tests/timers.test.js       # timers da caixinha: vários ao mesmo tempo, sobrevivem a recarregar
+node tests/midia.test.js        # rádio e sons da caixinha: reserva quando a rádio falha, desligar em X minutos
 python tests/test_nuvem_mock.py
 python tests/test_aprender.py   # rótulo automático, guardar/apagar, agenda e decisão de troca
 python tests/test_retreino.py   # retreino de verdade com trechos de teste (precisa só de numpy)
