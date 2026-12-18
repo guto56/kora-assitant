@@ -66,7 +66,7 @@ lê). Token e senha nunca voltam para o navegador: o cartão mostra só "guardad
 pelo próprio computador (localhost) e recusa pedidos vindos de outros sites.
 
 Fora do modo conversa, toda vez precisa dizer "Kora", como antes. A única exceção é a de sempre:
-quando ela faz uma pergunta, dá 6 segundos para responder sem o nome (Ajustes da caixinha, "Continuar ouvindo").
+quando ela faz uma pergunta, dá 3,5 segundos para começar a responder sem o nome (Ajustes da caixinha, "Continuar ouvindo").
 Quando os 3 minutos acabam, ela avisa numa frase curta e volta ao normal.
 
 No modo conversa a Kora ignora calada o que não parece ser para ela: silêncio, ruído, "hm" e o que a

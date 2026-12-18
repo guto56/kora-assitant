@@ -22,7 +22,7 @@
   const $ = (id) => document.getElementById(id);
 
   const ARM_MS = 6000;          // "Kora" sozinho: espera o comando por 6 s
-  const FOLLOW_UP_MS = 6000;    // depois de uma pergunta da Kora, responde sem dizer "Kora"
+  const FOLLOW_UP_MS = 3500;    // depois de uma pergunta da Kora, 3,5 s para responder sem dizer "Kora"
   const LIVE_MS = 180000;       // modo conversa: no máximo 3 minutos
   const LIVE_ECHO_MS = 350;     // no modo conversa, espera a própria voz sumir antes de ouvir de novo
   const MAX_CAPTURE_MS = 28000; // a nuvem aceita até 30 s
