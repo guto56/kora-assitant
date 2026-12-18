@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 from kora import aprender, config, llm, router, skills, stt, tts
 from kora.integrations import homeassistant, mcp_bridge, webhooks
 from kora.integrations.homeassistant import ha
+from kora.skills import lembretes
 from kora.registry import registry
 from kora.text import SentenceSplitter, clean_for_speech, strip_wake, wake_at_start
 
@@ -369,6 +370,47 @@ async def ndjson(req: CommandRequest, wav: bytes | None = None, hint: str = "",
             task.cancel()
 
 
+class FalaRequest(BaseModel):
+    """O que a caixinha manda para ouvir um lembrete: o mesmo formato de áudio dos pedidos."""
+    history: list[dict[str, str]] = []
+    tts: Literal["server", "browser"] = "server"
+    audio_format: Literal["mp3", "pcm"] = "mp3"
+    estado: dict[str, Any] = {}
+
+
+async def falar_so(texto: str, req: FalaRequest, emit) -> None:
+    """Fala uma frase pronta (lembrete), no mesmo NDJSON dos pedidos, sem passar pelo roteador."""
+    t0 = time.perf_counter()
+    timings: dict[str, float] = {}
+    sentences: asyncio.Queue | None = asyncio.Queue() if req.tts == "server" else None
+    pump = asyncio.create_task(tts_pump(sentences, emit, timings, t0, req.audio_format)) if sentences else None
+    texto = clean_for_speech(texto)
+    try:
+        if texto:
+            emit({"t": "sent", "d": texto})
+            if sentences:
+                sentences.put_nowait(texto)
+    finally:
+        if sentences:
+            sentences.put_nowait(None)
+        if pump:
+            await pump
+    timings["total"] = round((time.perf_counter() - t0) * 1000)
+    emit({"t": "done", "reply": texto, "route": "lembrete", "ms": timings})
+
+
+async def ndjson_de(coro_fn) -> AsyncIterator[str]:
+    out: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(coro_fn(out.put_nowait))
+    task.add_done_callback(lambda _t: out.put_nowait(None))
+    try:
+        while (ev := await out.get()) is not None:
+            yield json.dumps(ev, ensure_ascii=False) + "\n"
+    finally:
+        if not task.done():
+            task.cancel()
+
+
 # ---------------------------------------------------------------- routes
 @app.get("/")
 async def device():
@@ -512,6 +554,18 @@ async def gravar_save(req: GravacaoRequest):
     return {"ok": True, "total": len(list(pasta.glob("*.wav")))}
 
 
+@app.post("/api/lembretes/{lembrete_id}/tocar")
+async def lembrete_tocar(lembrete_id: str, req: FalaRequest):
+    """A caixinha viu um lembrete vencido no /api/health: tira da lista e fala. Se já foi
+    entregue (duas abas abertas, por exemplo), não fala nada."""
+    item = lembretes.entregar(lembrete_id)
+    texto = lembretes.frase_entrega(item) if item else ""
+    if item:
+        log.info("lembrete entregue: %s", item["texto"][:80])
+    return StreamingResponse(ndjson_de(lambda emit: falar_so(texto, req, emit)), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 @app.post("/api/warm")
 async def warm(bg: BackgroundTasks):
     """Called by the browser when it hears the wake word, before the command ends."""
@@ -534,6 +588,8 @@ async def health():
         "skills": {"ativas": [s.id for s in skills.REGISTRO if s.ativa()],
                    "conversa": skills.get("conversa").para_caixinha()},
         "ha_entities": len(ha.entities),
+        # lembretes que já deram a hora: a caixinha toca e pede /api/lembretes/{id}/tocar
+        "lembretes": lembretes.vencidos() if skills.ativa("lembretes") else [],
         "tools": {name: t.group for name, t in registry.tools.items()},
         "aprender": aprender.ligado(),
         "wakeword": {"versao": aprender.versao_modelo(), "aprendido": aprender.modelo_servido() != aprender.MODELO_BASE},

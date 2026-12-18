@@ -141,6 +141,26 @@
     return r.length > 0;
   }
 
+  /* Lembretes ficam no servidor: o /api/health traz os que já deram a hora. Com a Kora quieta,
+     toca um aviso e pede para o servidor falar o lembrete (ele tira da lista ao falar). */
+  function checkLembretes() {
+    const due = (S.health && S.health.lembretes) || [];
+    if (!due.length || !S.on || !S.speaker || S.lembrete) return;
+    if (S.capture || Date.now() < S.armedUntil || S.turn || S.speaker.speaking || timers.ringing().length) return;
+    const l = due[0];
+    S.lembrete = l.id;
+    log(`Lembrete: ${l.texto}`);
+    if (S.ctx) {
+      const vol = Math.max(0.35, settings.volume);
+      earcon(S.ctx, 784, 140, vol);
+      setTimeout(() => earcon(S.ctx, 1047, 220, vol), 200);
+    }
+    setTimeout(() => {
+      send({}, `/api/lembretes/${encodeURIComponent(l.id)}/tocar`, "(lembrete)", performance.now())
+        .finally(() => { S.lembrete = null; });
+    }, 650);
+  }
+
   /** O que a nuvem precisa saber do aparelho em cada pedido. */
   function estado() {
     return {
@@ -275,6 +295,7 @@
       S.server = true;
       if (!was) { log("Servidor de volta."); panel(); }
       updateWakeModel();
+      checkLembretes();
     } catch {
       S.server = false;
       if (was) log("Sem conexão com o servidor. Tento de novo a cada 3 segundos.");

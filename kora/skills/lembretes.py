@@ -1,0 +1,190 @@
+"""Lembretes: "me lembra às 18h de comprar pão", "daqui a 20 minutos me lembra de tirar o bolo".
+
+Ficam guardados no servidor (.kora/lembretes.json), então sobrevivem a desligar e ligar.
+A caixinha pergunta pelos vencidos junto com o /api/health (a cada 3 s) e, quando dá a hora,
+toca um aviso e fala o lembrete (POST /api/lembretes/{id}/tocar).
+"""
+from __future__ import annotations
+
+import re
+import time
+import uuid
+from datetime import datetime
+from typing import Any
+
+from .. import config, dados
+from ..text import now
+from . import Ctx, Resposta, Skill, restaura
+from .numeros import falar_quando, horario, texto_preparado
+
+ARQUIVO = "lembretes.json"
+ATRASO_S = 600          # tocou mais de 10 min depois da hora (servidor ou página desligados): diz a hora certa
+
+PERGUNTA_O_QUE = "Do que eu te lembro?"
+_PERGUNTA_QUANDO = re.compile(r"^Quando eu te lembro de (.+)\?$")
+
+_LEMBRA = re.compile(r"\b(me lembra|me lembre|me lembrar|lembra me|lembre me|lembrete|lembretes|me recorda)\b")
+_CONSULTA = re.compile(r"\b(quais (sao )?(os )?(meus )?lembretes|(tem|tenho|ha) (algum |alguns )?lembretes?|"
+                       r"(lista|listar|fala|diz|le|me fala|me diz)( os| meus)? lembretes|o que (eu )?tenho (pra|para) lembrar)\b")
+_CANCELA = re.compile(r"\b(cancela|cancelar|cancele|apaga|apagar|apague|remove|remover|tira|tirar|exclui|excluir|esquece|"
+                      r"esqueca|desmarca)\b( o| os| a| meu| meus| todos os| todos)? lembretes?\b(.*)$")
+_TODOS = re.compile(r"\b(todos|tudo)\b")
+_GATILHO = re.compile(
+    r"^(?:(?:por favor|kora|ei) )*(?:(?:cria|crie|criar|faz|faca|fazer|coloca|coloque|poe|bota|adiciona|adicione|marca|marque)"
+    r"(?: um| 1| o)? lembrete|me lembra|me lembre|me lembrar|lembra me|lembre me|me recorda|lembrete)"
+    r"(?: (?:de|que|para|pra|do|da|dos|das|sobre))?\b")
+_PONTAS = re.compile(r"^(?:(?:de|que|para|pra|por favor|e|do|da|me lembra|me lembre)\s+)+|(?:\s+(?:de|que|e|por favor|ta|ok))+$")
+
+_pendente: dict[str, Any] = {}      # "Do que eu te lembro?" depois de "me lembra às 18h"
+
+
+# ---------------------------------------------------------------- guardar
+def todos() -> list[dict[str, Any]]:
+    return sorted(dados.ler(ARQUIVO, []), key=lambda i: i.get("quando", 0))
+
+
+def _gravar(itens: list[dict[str, Any]]) -> None:
+    dados.gravar(ARQUIVO, itens)
+
+
+def criar(texto: str, quando: datetime) -> dict[str, Any]:
+    item = {"id": uuid.uuid4().hex[:10], "texto": texto, "quando": int(quando.timestamp() * 1000),
+            "criado": int(time.time() * 1000)}
+    _gravar(todos() + [item])
+    return item
+
+
+def vencidos(agora_ms: int | None = None) -> list[dict[str, Any]]:
+    agora_ms = agora_ms if agora_ms is not None else int(time.time() * 1000)
+    return [{"id": i["id"], "texto": i["texto"]} for i in todos() if i.get("quando", 0) <= agora_ms]
+
+
+def entregar(lid: str) -> dict[str, Any] | None:
+    """Tira o lembrete da lista e devolve. None se já foi entregue (ou não existe)."""
+    itens = todos()
+    item = next((i for i in itens if i["id"] == lid), None)
+    if item:
+        _gravar([i for i in itens if i["id"] != lid])
+    return item
+
+
+def frase_entrega(item: dict[str, Any], agora_ms: int | None = None) -> str:
+    agora_ms = agora_ms if agora_ms is not None else int(time.time() * 1000)
+    if agora_ms - item["quando"] > ATRASO_S * 1000:
+        quando = datetime.fromtimestamp(item["quando"] / 1000, config.tz())
+        return f"Lembrete de {falar_quando(quando, now()).replace('hoje ', '')}: {item['texto']}."
+    return f"Lembrete: {item['texto']}."
+
+
+# ---------------------------------------------------------------- entender
+def _texto_do_lembrete(original: str, s: str, spans: list[tuple[int, int]]) -> str:
+    for a, b in sorted(spans, reverse=True):
+        s = s[:a] + " " + s[b:]
+    s = re.sub(r"\s+", " ", s).strip()
+    s = _GATILHO.sub("", s).strip()
+    s = re.sub(r"\b(me lembra|me lembre|me lembrar)( de| que)?\b", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    for _ in range(3):
+        s = _PONTAS.sub("", s).strip()
+    return restaura(s, original)
+
+
+def _lista_falada(itens: list[dict[str, Any]]) -> str:
+    agora = now()
+    partes = [f"{i['texto']}, {falar_quando(datetime.fromtimestamp(i['quando'] / 1000, config.tz()), agora)}" for i in itens]
+    return "; ".join(partes)
+
+
+def _acha(itens: list[dict[str, Any]], resto: str) -> list[dict[str, Any]]:
+    from ..text import norm
+    palavras = [w for w in norm(resto).split() if len(w) > 2 and w not in {"que", "para", "pra", "das", "dos", "meu"}]
+    if not palavras:
+        return []
+    return [i for i in itens if all(w in norm(i["texto"]) for w in palavras)] or \
+           [i for i in itens if any(w in norm(i["texto"]).split() for w in palavras)]
+
+
+class Lembretes(Skill):
+    id = "lembretes"
+    nome = "Lembretes"
+    descricao = ("Lembra você de algo numa hora certa. Ficam guardados no servidor e tocam na caixinha, "
+                 "mesmo depois de desligar e ligar.")
+    exemplos = ["Kora, me lembra às 18h de comprar pão", "Kora, daqui a 20 minutos me lembra de tirar o bolo",
+                "Kora, me lembra amanhã às 9 de ligar pro médico", "Kora, quais são meus lembretes?",
+                "Kora, cancela o lembrete do médico"]
+    ordem = 30
+
+    def reconhece(self, ctx: Ctx) -> bool:
+        return bool(_LEMBRA.search(ctx.t))
+
+    async def responder(self, ctx: Ctx) -> Resposta | None:
+        t = ctx.t
+        ultima = ctx.ultima_resposta()
+        agora = now()
+
+        # respostas às perguntas da própria Kora
+        m = _PERGUNTA_QUANDO.match(ultima)
+        if m and not _LEMBRA.search(t):
+            h = horario(ctx.text, agora)
+            if h:
+                return self._cria(m.group(1), h[0])
+        if ultima.startswith(PERGUNTA_O_QUE) and _pendente and not _LEMBRA.search(t):
+            if time.time() - _pendente.get("ts", 0) < 300:
+                quando = _pendente.pop("quando")
+                _pendente.clear()
+                texto = _texto_do_lembrete(ctx.text, texto_preparado(ctx.text), [])
+                if texto:
+                    return self._cria(texto, quando)
+
+        if not _LEMBRA.search(t):
+            return None
+        itens = todos()
+        if _CONSULTA.search(t):
+            if not itens:
+                return Resposta("Você não tem nenhum lembrete.")
+            if len(itens) == 1:
+                return Resposta(f"Você tem um lembrete: {_lista_falada(itens)}.")
+            if len(itens) > 5:
+                return Resposta(f"Você tem {len(itens)} lembretes. Os próximos: {_lista_falada(itens[:5])}.")
+            return Resposta(f"Você tem {len(itens)} lembretes: {_lista_falada(itens)}.")
+        c = _CANCELA.search(t)
+        if c:
+            if not itens:
+                return Resposta("Você não tem nenhum lembrete.")
+            if _TODOS.search(t):
+                _gravar([])
+                return Resposta("Apaguei todos os lembretes." if len(itens) > 1 else "Apaguei o lembrete.")
+            achados = _acha(itens, c.group(3)) or (itens if len(itens) == 1 else [])
+            if not achados:
+                return Resposta(f"Você tem {len(itens)} lembretes. Qual deles? Por exemplo: cancela o lembrete de {itens[0]['texto']}.")
+            ids = {i["id"] for i in achados}
+            _gravar([i for i in itens if i["id"] not in ids])
+            if len(achados) == 1:
+                return Resposta(f"Apaguei o lembrete de {achados[0]['texto']}.")
+            return Resposta(f"Apaguei {len(achados)} lembretes.")
+
+        s = texto_preparado(ctx.text)
+        h = horario(ctx.text, agora)
+        texto = _texto_do_lembrete(ctx.text, s, h[1] if h else [])
+        if not h:
+            if texto:
+                return Resposta(f"Quando eu te lembro de {texto}?")
+            return Resposta("Do que e quando eu te lembro? Por exemplo: me lembra às 18h de comprar pão.")
+        if not texto:
+            _pendente.clear()
+            _pendente.update({"quando": h[0], "ts": time.time()})
+            return Resposta(PERGUNTA_O_QUE)
+        return self._cria(texto, h[0])
+
+    def _cria(self, texto: str, quando: datetime) -> Resposta:
+        if (quando - now()).days > 366:
+            return Resposta("Os lembretes vão até um ano.")
+        criar(texto, quando)
+        return Resposta(f"Vou te lembrar de {texto} {falar_quando(quando, now())}.")
+
+    def status(self):
+        n = len(todos())
+        return {"pronta": True, "texto": "nenhum lembrete marcado" if not n else f"{n} lembrete{'s' if n > 1 else ''} marcado{'s' if n > 1 else ''}"}
+
+
+SKILL = Lembretes()

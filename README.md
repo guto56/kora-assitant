@@ -49,6 +49,8 @@ mudar os ajustes e conectar ou desconectar contas.
 | --- | --- | --- |
 | Comandos rápidos | "Kora, para", "mais alto", "mais baixo", "volume 5", "repete" | nada, responde na hora |
 | Timers e alarmes | "timer do arroz de 15 minutos", "quanto falta no timer?", "cancela o timer", "alarme às 6 e meia" | nada: contam e tocam na caixinha, sem internet, e continuam depois de recarregar a página |
+| Lembretes | "me lembra às 18h de comprar pão", "daqui a 20 minutos me lembra de tirar o bolo", "quais são meus lembretes?", "cancela o lembrete do médico" | nada: ficam guardados no servidor (`.kora/`), tocam na caixinha na hora e continuam depois de reiniciar |
+| Listas | "coloca arroz e feijão na lista de compras", "o que tem na lista?", "tira o arroz da lista", "lista de tarefas" | nada: guardadas no servidor. Sem nome, é a lista de compras |
 | Clima | "como tá o tempo?", "vai chover amanhã?", "quantos graus em São Paulo?" | nada: Open-Meteo, grátis e sem conta. Cidade padrão Cuiabá, muda no menu ou em `KORA_CIDADE` |
 | Hora e data | "que horas são?", "que dia é hoje?" | nada |
 | Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | endereço e token do Home Assistant (passo a passo abaixo) |
@@ -134,6 +136,8 @@ Com as duas chaves de voz, `KORA_TTS_PROVIDER=elevenlabs` ou `cartesia` escolhe 
 - `GET /skills` menu de skills; `GET /api/skills` lista; `POST /api/skills/{id}` liga/desliga e salva ajustes
   (`{"ativa": true, "ajustes": {...}}`); `POST /api/skills/{id}/conectar` devolve o endereço de login;
   `POST /api/skills/{id}/desconectar`; `GET /oauth/{id}/callback` volta do login. Só respondem em localhost.
+- `POST /api/lembretes/{id}/tocar` a caixinha viu um lembrete vencido no `/api/health` (campo `lembretes`):
+  o servidor tira da lista e fala, no mesmo NDJSON dos pedidos
 - `GET /gravar` e `POST /api/gravar` gravações para treinar a wake word (ficam em `wakeword/dados/gravacoes/`, fora do git)
 - `GET /api/aprender` quantos trechos a caixinha guardou e o que o último retreino decidiu
 - `DELETE /api/aprender` apaga os trechos guardados (`?modelo=true` também volta ao modelo original)
@@ -151,6 +155,7 @@ python tests/test_resposta.py
 python tests/test_sem_inventar.py
 python tests/test_skills.py     # skills, menu, timers, comandos, casa e modo conversa
 python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)
+python tests/test_lembretes_listas.py  # lembretes (guardar, tocar na hora, reiniciar) e listas
 node tests/timers.test.js       # timers da caixinha: vários ao mesmo tempo, sobrevivem a recarregar
 python tests/test_nuvem_mock.py
 python tests/test_aprender.py   # rótulo automático, guardar/apagar, agenda e decisão de troca
