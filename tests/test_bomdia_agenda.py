@@ -81,7 +81,7 @@ def test_bom_dia_sem_agenda() -> None:
     clima._prev.clear()
     r = fala("Kora, bom dia")
     assert r.startswith(("Bom dia! ", "Oi! ")), r
-    assert ("Agora são" in r or "Agora é" in r or "meia-noite" in r or "São " in r or "É uma" in r), r
+    assert ("Agora são" in r or "Agora é" in r or "meia-noite" in r or "meio-dia" in r or "São " in r or "É uma" in r), r
     assert "Em Cuiabá agora faz 26 graus, céu limpo." in r, r
     assert "compromisso" not in r
     cena["clima_ok"] = False

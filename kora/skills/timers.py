@@ -159,7 +159,7 @@ class Timers(Skill):
             d = duracao(t)
             if d:
                 return self._novo_timer(d[0], nome_do_timer(t))
-        if ultima == PERGUNTA_ALARME and not tem_timer:
+        if ultima.endswith(PERGUNTA_ALARME) and not tem_timer:
             h = horario(t, now())
             if h:
                 return self._novo_alarme(h[0])
@@ -225,6 +225,8 @@ class Timers(Skill):
         return Resposta(fala, [acao])
 
     def _novo_alarme(self, quando: datetime) -> Resposta:
+        if quando <= now():   # "alarme hoje às 8 da manhã" depois das 8
+            return Resposta(f"Esse horário já passou. {PERGUNTA_ALARME}")
         acao = {"tipo": "timer", "id": uuid.uuid4().hex[:10], "nome": "", "alarme": True,
                 "fim": int(quando.timestamp() * 1000), "dur": 0}
         return Resposta(f"Alarme para {falar_quando(quando, now())}.", [acao])

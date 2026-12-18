@@ -111,7 +111,7 @@ class HomeAssistant:
         self.transporte: httpx.AsyncBaseTransport | None = None   # testes trocam por um falso
         self.http = self._client()
         self.entities: dict[str, Entity] = {}
-        self.loaded_at = 0.0
+        self.loaded_at = float("-inf")   # nunca leu (time.monotonic() é pequeno logo depois de ligar o computador)
         self._lock = asyncio.Lock()
 
     def _client(self) -> httpx.AsyncClient:
@@ -133,7 +133,7 @@ class HomeAssistant:
         old = self.http
         self.url, self.token, self.provedor = url, token, provedor
         self.http = self._client()
-        self.entities, self.loaded_at = {}, 0.0
+        self.entities, self.loaded_at = {}, float("-inf")
         try:
             await old.aclose()
         except Exception:

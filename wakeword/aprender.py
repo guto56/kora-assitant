@@ -562,6 +562,11 @@ def main():
         # e o servidor tenta de novo sozinho quando ela aparece (campo "falta").
         registrar(c, {"trocou": False, "falta": e.name, "resultado": RESULTADO_FALTA})
         return 1
+    if args.etapa == "treinar" and hasattr(os, "nice"):
+        try:
+            os.nice(10)   # treina sem atrapalhar a caixinha (o servidor roda isto de madrugada)
+        except OSError:
+            pass
     return {"treinar": treinar, "resumo": resumo}[args.etapa](args)
 
 

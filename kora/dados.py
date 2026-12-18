@@ -22,10 +22,15 @@ def caminho(nome: str) -> Path:
 
 
 def ler(nome: str, padrao: Any) -> Any:
+    """O que está guardado, ou `padrao` se o arquivo não existe, está estragado ou não é do tipo
+    esperado (uma lista no lugar de um dicionário, por exemplo)."""
     try:
-        return json.loads(caminho(nome).read_text("utf-8"))
+        valor = json.loads(caminho(nome).read_text("utf-8"))
     except (OSError, ValueError):
         return padrao
+    if isinstance(padrao, (dict, list)) and not isinstance(valor, type(padrao)):
+        return padrao
+    return valor
 
 
 def gravar(nome: str, valor: Any) -> None:

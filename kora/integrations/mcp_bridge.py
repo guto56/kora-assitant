@@ -99,9 +99,13 @@ async def start() -> None:
     if not path.exists():
         return
     try:
-        servers = json.loads(path.read_text()).get("servers", {})
-    except (OSError, json.JSONDecodeError) as exc:
+        dados = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
         log.error("mcp_servers.json invalid: %s", exc)
+        return
+    servers = dados.get("servers", {}) if isinstance(dados, dict) else None
+    if not isinstance(servers, dict):
+        log.error("mcp_servers.json invalid: \"servers\" precisa ser um objeto")
         return
     try:
         import mcp  # noqa: F401
@@ -110,6 +114,9 @@ async def start() -> None:
         return
     _stack = AsyncExitStack()
     for name, spec in servers.items():
+        if not isinstance(spec, dict):
+            log.error("MCP %s ignorado: formato errado", name)
+            continue
         if spec.get("disabled"):
             continue
         try:

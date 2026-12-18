@@ -143,13 +143,17 @@ def frase_hora_em(fuso: str, onde: str, aqui: datetime | None = None) -> str:
 _DIAS = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
 
 
-def frase_hora() -> str:
-    dt = now()
+def frase_hora(dt=None) -> str:
+    dt = dt or now()
     if dt.hour == 0 and dt.minute == 0:
         return "É meia-noite."
+    if dt.hour == 12 and dt.minute == 0:
+        return "É meio-dia."
     if dt.minute == 0:
         return "É uma hora." if dt.hour == 1 else f"São {dt.hour} horas."
-    return f"Agora é {hora_falada(dt)}." if dt.hour in (0, 1) else f"Agora são {hora_falada(dt)}."
+    if dt.hour == 0:
+        return f"Agora é meia-noite e {dt.minute}."
+    return f"Agora é {hora_falada(dt)}." if dt.hour == 1 else f"Agora são {hora_falada(dt)}."
 
 
 class Hora(Skill):

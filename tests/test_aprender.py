@@ -295,7 +295,7 @@ if __name__ == "__main__":
             env.update({"ELEVENLABS_API_KEY": "chave-falsa", "CARTESIA_API_KEY": "", "OPENROUTER_API_KEY": "",
                         "KORA_TTS_PROVIDER": "auto", "KORA_STT_PROVIDER": "auto", "HA_URL": "",
                         "KORA_APRENDER": "on", "KORA_APRENDER_DIAS": "30", "KORA_APRENDER_HORA": "3",
-                        "KORA_DADOS_APRENDER": tmp})
+                        "KORA_DADOS_APRENDER": tmp, "KORA_DADOS": os.path.join(tmp, "ajustes")})   # não grava no .kora/ de verdade
             falhou |= subprocess.run([sys.executable, __file__, etapa], env=env, cwd=ROOT).returncode != 0
     print("FALHOU" if falhou else "todos passaram")
     sys.exit(1 if falhou else 0)

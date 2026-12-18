@@ -301,8 +301,18 @@ def voltar_ao_original() -> bool:
 
 
 # ---------------------------------------------------------------- modelo servido para a caixinha
+_hashes: dict[tuple[str, int, int], str] = {}
+
+
 def _hash(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    """sha256 do arquivo, guardado enquanto ele não muda (o /api/health pergunta a cada 3 s)."""
+    st = path.stat()
+    chave = (str(path), st.st_mtime_ns, st.st_size)
+    if chave not in _hashes:
+        if len(_hashes) > 16:
+            _hashes.clear()
+        _hashes[chave] = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    return _hashes[chave]
 
 
 def _ler(path: Path) -> dict:
@@ -426,9 +436,11 @@ async def treinar_agora(motivo: str = "manual") -> dict:
     with open(TREINO_LOG, "a") as fh:
         fh.write(f"\n==== {datetime.now().isoformat(timespec='seconds')} ({motivo})\n")
         fh.flush()
+        # Prioridade baixa (os.nice) é o próprio script que pede: preexec_fn não é seguro com as
+        # threads do servidor (o processo filho pode travar antes de começar).
         proc = await asyncio.create_subprocess_exec(
             sys.executable, str(SCRIPT), "treinar", stdout=fh, stderr=asyncio.subprocess.STDOUT, env=env,
-            cwd=str(config.BASE_DIR), preexec_fn=(lambda: os.nice(10)) if hasattr(os, "nice") else None)
+            cwd=str(config.BASE_DIR))
         code = await proc.wait()
     ultimo = (_ler(ESTADO).get("historico") or [None])[-1]
     log.info("aprender: retreino terminou (código %s): %s", code, (ultimo or {}).get("resultado"))
@@ -448,7 +460,7 @@ async def agendador(intervalo: float = 300) -> None:
     """Tarefa de fundo do servidor: limpa os trechos velhos e retreina uma vez por dia."""
     global _tentou_falta
     try:
-        remarcar_confiantes()
+        await asyncio.to_thread(remarcar_confiantes)
     except Exception:
         log.exception("aprender: não consegui remarcar os trechos antigos")
     while True:
@@ -458,7 +470,7 @@ async def agendador(intervalo: float = 300) -> None:
             hoje = agora.strftime("%Y-%m-%d")
             mudou = False
             if agenda.get("ultima_limpeza") != hoje and USO.exists():   # limpa mesmo com o aprendizado desligado
-                n = limpar()
+                n = await asyncio.to_thread(limpar)   # ler e apagar arquivos fora do laço da caixinha
                 if n:
                     log.info("aprender: apaguei %d trechos com mais de %d dias", n, config.APRENDER_DIAS)
                 agenda["ultima_limpeza"], mudou = hoje, True
@@ -466,7 +478,8 @@ async def agendador(intervalo: float = 300) -> None:
                 ultimo = (_ler(ESTADO).get("historico") or [None])[-1]
                 if tentar_de_novo_falta(ultimo, _ultima_atividade) and disparar_treino("faltava uma peça, agora tem"):
                     _tentou_falta = ultimo.get("quando")
-                ok, _ = hora_de_treinar(agora, agenda, _ultima_atividade, _novos_desde_ultimo())
+                novos = await asyncio.to_thread(_novos_desde_ultimo)
+                ok, _ = hora_de_treinar(agora, agenda, _ultima_atividade, novos)
                 if ok and disparar_treino("madrugada"):
                     agenda["ultima_tentativa"], mudou = hoje, True
             if mudou:

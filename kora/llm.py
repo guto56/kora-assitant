@@ -24,7 +24,7 @@ http = rede.cliente(
 )
 
 _reasoning_unsupported: set[str] = set()
-_last_warm = 0.0
+_last_warm = float("-inf")
 
 
 @dataclass

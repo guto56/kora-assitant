@@ -27,6 +27,8 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Literal
 
+import httpx
+
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -38,7 +40,7 @@ from kora.integrations.homeassistant import ha
 from kora.skills import lembretes
 from kora.aparelhos import rotas as aparelhos_casa
 from kora.registry import registry
-from kora.text import SentenceSplitter, clean_for_speech, strip_wake, wake_at_start
+from kora.text import SentenceSplitter, clean_for_speech, norm, strip_wake, wake_at_start
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("kora")
@@ -46,6 +48,9 @@ seguranca.proteger_log()  # chaves, tokens e códigos de login nunca aparecem no
 
 FALLBACK_ERROR = "Desculpe, tive um problema agora."
 FALLBACK_EMPTY = "Não entendi, pode repetir?"
+# Sem chave ou sem internet a Kora não trava: fala uma frase curta e segue (timers, hora… continuam).
+SEM_CHAVE = "Para responder isso eu preciso da chave da IA, que ainda não foi configurada."
+SEM_INTERNET = "Estou sem internet agora. Tenta de novo daqui a pouco."
 MAX_TOOL_ROUNDS = 3
 
 
@@ -165,7 +170,7 @@ async def tts_pump(sentences: asyncio.Queue, emit, timings: dict[str, float], t0
 # ---------------------------------------------------------------- turn
 async def llm_turn(req: CommandRequest, r: router.Route, say, emit, timings, t0) -> str:
     if not config.OPENROUTER_API_KEY:
-        raise HTTPException(400, "OPENROUTER_API_KEY ausente no .env")
+        raise _SemChave("OPENROUTER_API_KEY ausente no .env")
     # Toda frase da IA passa pelo filtro antes da voz: se vazar modelo, provedor, prompt ou chave,
     # vira uma resposta segura e o resto da resposta é descartado (kora/seguranca.py).
     say = seguranca.Filtro(say)
@@ -301,6 +306,9 @@ async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint:
                 raise _Empty()
         elif req.conversa and not para_kora(req.text):
             raise _Ignorado(req.text)
+        elif not norm(req.text):   # texto vazio ou só "Kora": pede de novo, como na fala
+            route_kind = "vazio"
+            raise _Empty()
         r = await router.route(req.text, req.history, req.estado)
         route_kind = r.kind
         emit({"t": "meta", "route": r.kind, "tools": [t.name for t in r.tools]})
@@ -327,6 +335,13 @@ async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint:
         # Segunda checagem: o modelo achou que ouviu "Kora", mas a transcrição não começa com o nome.
         route_kind = "sem_kora"
         emit({"t": "nowake", "d": str(nw)})
+    except _SemChave as exc:
+        emit({"t": "error", "d": str(exc)})
+        say(SEM_CHAVE)
+    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        log.warning("sem internet: %s", type(exc).__name__)
+        emit({"t": "error", "d": f"sem internet ({type(exc).__name__})"})
+        say(SEM_INTERNET)
     except Exception as exc:
         log.exception("turn failed")
         emit({"t": "error", "d": str(exc.detail if isinstance(exc, HTTPException) else exc)[:300]})
@@ -343,6 +358,10 @@ async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint:
 
 class _Empty(Exception):
     """A transcrição veio vazia (silêncio, ruído ou só "Kora")."""
+
+
+class _SemChave(Exception):
+    """Falta a chave da IA no .env."""
 
 
 def modelo_confiante(nota: float | None, limiar: float | None) -> bool:
@@ -449,7 +468,7 @@ async def favicon():
 @app.post("/api/kora")
 async def kora_command(req: CommandRequest):
     # "Kora, acende a luz" digitado no campo de texto: tira o nome antes de rotear.
-    req.text = strip_wake(req.text) or req.text
+    req.text = strip_wake(req.text)
     return StreamingResponse(ndjson(req), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
@@ -469,7 +488,7 @@ async def kora_voice(req: VoiceRequest):
     cmd = CommandRequest(text=req.hint.strip() or "…", history=req.history, tts=req.tts, audio_format=req.audio_format,
                          estado=req.estado, conversa=req.conversa)
     if not use_stt:  # só o texto do navegador: mesmo caminho do /api/kora
-        cmd.text = strip_wake(cmd.text) or cmd.text
+        cmd.text = strip_wake(cmd.text)
         return StreamingResponse(ndjson(cmd), media_type="application/x-ndjson",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
     # Como a Alexa: quem decide é o modelo da caixinha. Com nota folgada acima do limiar, a nuvem
@@ -498,7 +517,7 @@ class PerdidoRequest(BaseModel):
 @app.get("/api/aprender")
 async def aprender_resumo():
     """Quantos trechos a caixinha guardou, de que tipo, e o que o último retreino decidiu."""
-    return aprender.resumo()
+    return await asyncio.to_thread(aprender.resumo)   # lê todos os trechos: fora do laço da caixinha
 
 
 @app.delete("/api/aprender")

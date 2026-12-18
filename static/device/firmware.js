@@ -20,6 +20,7 @@
   const { WakeModel } = window.KoraWakeModel;
   const { Timers } = window.KoraTimers;
   const { Midia } = window.KoraMidia;
+  const { LeitorNdjson } = window.KoraNdjson;
   const $ = (id) => document.getElementById(id);
 
   const ARM_MS = 6000;          // "Kora" sozinho: espera o comando por 6 s
@@ -27,6 +28,7 @@
   const LIVE_MS = 180000;       // modo conversa: no máximo 3 minutos
   const LIVE_ECHO_MS = 350;     // no modo conversa, espera a própria voz sumir antes de ouvir de novo
   const MAX_CAPTURE_MS = 28000; // a nuvem aceita até 30 s
+  const TURN_STALL_MS = 45000;  // a resposta parou de chegar no meio: desiste (senão fica "Pensando…" para sempre)
   const ONLY_WAKE_MS = 1300;
   const WAKE_PREROLL_MS = 2000;  // áudio antes do disparo do modelo que vai junto para a nuvem    // fala curta sem nada depois de "Kora" = só chamou
   const ORT_DIST = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
@@ -287,8 +289,10 @@
     }
     S.lastError = "";
     S.seg = new Segmenter({ endSilenceMs: +settings.endSilence });
-    S.vad = await loadVad();
-    S.wake = settings.wakeEngine === "modelo" ? await loadWakeModel() : null;
+    // religar (microfone caiu, áudio fechou) reaproveita os modelos já carregados: criar sessões
+    // novas a cada queda acumulava memória do WebAssembly numa caixinha que fica ligada o tempo todo
+    S.vad = S.vad instanceof SileroVAD ? (S.vad.reset(), S.vad) : await loadVad();
+    S.wake = settings.wakeEngine === "modelo" ? await wakeModel() : null;
     S.mic.onFrame = (data, i) => {
       S.queue.push([data, i]); pumpVad();
       if (S.wake) { S.wakeQueue.push([data, i]); pumpWake(); }
@@ -385,6 +389,14 @@
     }
   }
 
+  /** O modelo do "Kora": o que já está carregado (zerado) ou um novo. */
+  let wakeCache = null;
+  async function wakeModel() {
+    if (wakeCache) { wakeCache.reset(); return wakeCache; }
+    wakeCache = await loadWakeModel();
+    return wakeCache;
+  }
+
   /* O retreino de madrugada trocou o modelo no servidor: baixa o novo sem desligar a caixinha. */
   async function updateWakeModel() {
     const w = S.health && S.health.wakeword;
@@ -421,6 +433,7 @@
     } catch (e) {
       log("Erro no modelo da wake word: " + e.message + ". Trocando para o reconhecimento do Chrome.");
       S.wake = null;
+      wakeCache = null;   // estragou: na próxima vez carrega de novo
       Ear.start();
       panel();
     } finally {
@@ -838,8 +851,12 @@
 
   async function send(body, url, label, tEnd) {
     interrupt();
-    const turn = { user: label, controller: new AbortController(), sentences: [], tEnd, ms: {} };
+    const turn = { user: label, controller: new AbortController(), sentences: [], tEnd, ms: {}, lastData: Date.now() };
     S.turn = turn;
+    const vigia = setInterval(() => {
+      if (S.turn !== turn) return clearInterval(vigia);
+      if (Date.now() - turn.lastData > TURN_STALL_MS) { turn.parado = true; turn.controller.abort(); }
+    }, 2000);
     $("heard").textContent = label;
     $("reply").textContent = "";
     $("lat").textContent = "";
@@ -861,53 +878,54 @@
       }
       const reader = res.body.getReader();
       const dec = new TextDecoder();
-      let buf = "";
+      const leitor = new LeitorNdjson();
+      const trata = (ev) => {
+        if (S.turn !== turn) return;
+        if (ev.t === "heard") {
+          turn.user = ev.d || label;
+          $("heard").textContent = ev.d || "(nada)";
+          log(`Nuvem entendeu (${ev.stt}, ${ev.ms} ms): ${ev.d}`);
+        } else if (ev.t === "sent") {
+          turn.sentences.push(ev.d);
+          $("reply").textContent = turn.sentences.join(" ");
+        } else if (ev.t === "audio") {
+          const bytes = b64ToBytes(ev.d);
+          if (ev.f === "pcm16") S.speaker.pushPcm(bytes, ev.sr); else S.speaker.pushMp3(bytes);
+        } else if (ev.t === "say") {
+          if (ev.why) log("Voz da nuvem falhou (" + ev.why + "): usando a voz do navegador.");
+          S.speaker.speakBrowser(ev.d);
+        } else if (ev.t === "nowake") {
+          // a nuvem não ouviu "Kora" no começo: foi um falso disparo, fica quieta
+          turn.nowake = true;
+          $("heard").textContent = "(ignorado)";
+          log(`Falso disparo: a nuvem ouviu “${ev.d || "nada"}”, sem “Kora” no começo. Ignorei.`);
+          beep(440, 80);
+        } else if (ev.t === "acao") {
+          applyAction(ev);
+        } else if (ev.t === "ignorado") {
+          // modo conversa: o que ouviu não era para ela (silêncio, ruído, conversa da sala)
+          turn.nowake = true;
+          $("heard").textContent = "(ignorado)";
+          log(`Modo conversa: ignorei “${ev.d || "silêncio"}”.`);
+        } else if (ev.t === "meta") {
+          log(`rota: ${ev.route}${ev.tools && ev.tools.length ? " · tools: " + ev.tools.join(", ") : ""}`);
+        } else if (ev.t === "tool") {
+          log(`tool ${ev.name} (${ev.ms} ms)`);
+        } else if (ev.t === "error") {
+          log("Erro: " + ev.d);
+        } else if (ev.t === "done") {
+          done = ev;
+        }
+      };
       for (;;) {
         const { value, done: end } = await reader.read();
         if (end) break;
-        buf += dec.decode(value, { stream: true });
-        let nl;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
-          if (!line.trim() || S.turn !== turn) continue;
-          const ev = JSON.parse(line);
-          if (ev.t === "heard") {
-            turn.user = ev.d || label;
-            $("heard").textContent = ev.d || "(nada)";
-            log(`Nuvem entendeu (${ev.stt}, ${ev.ms} ms): ${ev.d}`);
-          } else if (ev.t === "sent") {
-            turn.sentences.push(ev.d);
-            $("reply").textContent = turn.sentences.join(" ");
-          } else if (ev.t === "audio") {
-            const bytes = b64ToBytes(ev.d);
-            if (ev.f === "pcm16") S.speaker.pushPcm(bytes, ev.sr); else S.speaker.pushMp3(bytes);
-          } else if (ev.t === "say") {
-            if (ev.why) log("Voz da nuvem falhou (" + ev.why + "): usando a voz do navegador.");
-            S.speaker.speakBrowser(ev.d);
-          } else if (ev.t === "nowake") {
-            // a nuvem não ouviu "Kora" no começo: foi um falso disparo, fica quieta
-            turn.nowake = true;
-            $("heard").textContent = "(ignorado)";
-            log(`Falso disparo: a nuvem ouviu “${ev.d || "nada"}”, sem “Kora” no começo. Ignorei.`);
-            beep(440, 80);
-          } else if (ev.t === "acao") {
-            applyAction(ev);
-          } else if (ev.t === "ignorado") {
-            // modo conversa: o que ouviu não era para ela (silêncio, ruído, conversa da sala)
-            turn.nowake = true;
-            $("heard").textContent = "(ignorado)";
-            log(`Modo conversa: ignorei “${ev.d || "silêncio"}”.`);
-          } else if (ev.t === "meta") {
-            log(`rota: ${ev.route}${ev.tools && ev.tools.length ? " · tools: " + ev.tools.join(", ") : ""}`);
-          } else if (ev.t === "tool") {
-            log(`tool ${ev.name} (${ev.ms} ms)`);
-          } else if (ev.t === "error") {
-            log("Erro: " + ev.d);
-          } else if (ev.t === "done") {
-            done = ev;
-          }
-        }
+        turn.lastData = Date.now();
+        leitor.push(dec.decode(value, { stream: true })).forEach(trata);
       }
+      leitor.push(dec.decode()).forEach(trata);
+      leitor.fim().forEach(trata);
+      if (leitor.ruins) log(`Pulei ${leitor.ruins} linha(s) estragada(s) na resposta da nuvem.`);
       if (S.turn === turn) S.speaker.end();
       if (done && S.turn === turn && !turn.nowake) {
         S.lastReply = done.reply;
@@ -920,8 +938,13 @@
       if (e.name !== "AbortError") {
         log("Erro: " + e.message);
         if (S.turn === turn) { S.speaker.stop(); S.speaker.speakBrowser("Estou sem conexão com a nuvem."); }
+      } else if (turn.parado && S.turn === turn) {
+        log(`A resposta parou de chegar por ${TURN_STALL_MS / 1000} s: desisti.`);
+        S.speaker.stop();
+        S.speaker.speakBrowser("A nuvem demorou demais para responder. Tenta de novo.");
       }
     } finally {
+      clearInterval(vigia);
       if (S.turn === turn) S.turn = null;
       render();
     }
@@ -1056,7 +1079,7 @@
     bind("engineSel", "wakeEngine", async () => {
       if (!S.on) return panel();
       Ear.stop();
-      S.wake = settings.wakeEngine === "modelo" ? await loadWakeModel() : null;
+      S.wake = settings.wakeEngine === "modelo" ? await wakeModel() : null;
       S.wakeQueue = [];
       log(`Wake word: ${S.wake ? S.wake.name : "reconhecimento do Chrome"}.`);
       Ear.start();

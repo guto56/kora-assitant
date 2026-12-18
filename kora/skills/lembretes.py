@@ -23,7 +23,8 @@ ARQUIVO = "lembretes.json"
 ATRASO_S = 600          # tocou mais de 10 min depois da hora (servidor ou página desligados): diz a hora certa
 
 PERGUNTA_O_QUE = "Do que eu te lembro?"
-_PERGUNTA_QUANDO = re.compile(r"^Quando eu te lembro de (.+)\?$")
+JA_PASSOU = "Esse horário já passou."
+_PERGUNTA_QUANDO = re.compile(r"(?:^|\. )Quando eu te lembro de (.+)\?$")
 
 _LEMBRA = re.compile(r"\b(me lembra|me lembre|me lembrar|lembra me|lembre me|lembrete|lembretes|me recorda)\b")
 _CONSULTA = re.compile(r"\b(quais (sao )?(os )?(meus )?lembretes|(tem|tenho|ha) (algum |alguns )?lembretes?|"
@@ -41,8 +42,14 @@ _pendente: dict[str, Any] = {}      # "Do que eu te lembro?" depois de "me lembr
 
 
 # ---------------------------------------------------------------- guardar
+def _valido(i: Any) -> bool:
+    return (isinstance(i, dict) and isinstance(i.get("id"), str) and isinstance(i.get("texto"), str)
+            and isinstance(i.get("quando"), (int, float)) and not isinstance(i.get("quando"), bool))
+
+
 def todos() -> list[dict[str, Any]]:
-    return sorted(dados.ler(ARQUIVO, []), key=lambda i: i.get("quando", 0))
+    """Os lembretes guardados, do mais cedo ao mais tarde. Um arquivo estragado não derruba nada."""
+    return sorted((i for i in dados.ler(ARQUIVO, []) if _valido(i)), key=lambda i: i["quando"])
 
 
 def _gravar(itens: list[dict[str, Any]]) -> None:
@@ -84,11 +91,18 @@ def entregar(lid: str) -> dict[str, Any] | None:
     return item
 
 
-def frase_entrega(item: dict[str, Any], agora_ms: int | None = None) -> str:
+def frase_entrega(item: dict[str, Any], agora_ms: int | None = None, agora: datetime | None = None) -> str:
+    """"Lembrete: comprar pão." Atrasado (servidor ou caixinha desligados), diz de quando era:
+    "Lembrete das 18 horas: …", "Lembrete do meio-dia: …", "Lembrete de ontem às 21:15: …"."""
     agora_ms = agora_ms if agora_ms is not None else int(time.time() * 1000)
     if agora_ms - item["quando"] > ATRASO_S * 1000:
         quando = datetime.fromtimestamp(item["quando"] / 1000, config.tz())
-        return f"Lembrete de {falar_quando(quando, now()).replace('hoje ', '')}: {item['texto']}."
+        falado = falar_quando(quando, agora or datetime.fromtimestamp(agora_ms / 1000, config.tz()))
+        if falado.startswith("hoje "):
+            hora = falado[5:]
+            de = re.sub(r"^às ", "das ", re.sub(r"^à ", "da ", re.sub(r"^ao ", "do ", hora)))
+            return f"Lembrete {de}: {item['texto']}."
+        return f"Lembrete de {falado}: {item['texto']}."
     return f"Lembrete: {item['texto']}."
 
 
@@ -148,7 +162,7 @@ class Lembretes(Skill):
         # respostas às perguntas da própria Kora
         m = _PERGUNTA_QUANDO.match(ultima)
         if m and not _LEMBRA.search(t):
-            h = horario(ctx.text, agora)
+            h = horario(ctx.text, agora, noite_se_passou=True)
             if h:
                 return self._cria(m.group(1), h[0])
         if ultima.startswith(PERGUNTA_O_QUE) and _pendente and not _LEMBRA.search(t):
@@ -189,7 +203,7 @@ class Lembretes(Skill):
         dias = dias_do_pedido(t)
         base = tira_repeticao(ctx.text) if dias else ctx.text     # "todo dia" não é o assunto nem a hora
         s = texto_preparado(base)
-        h = horario(base, agora)
+        h = horario(base, agora, noite_se_passou=not dias)       # "todo dia às 8" é 8 da manhã
         texto = _texto_do_lembrete(ctx.text, s, h[1] if h else [])
         if dias and h and texto:
             return self._cria(texto, proxima(h[0].hour, h[0].minute, dias, agora), dias)
@@ -204,6 +218,8 @@ class Lembretes(Skill):
         return self._cria(texto, h[0])
 
     def _cria(self, texto: str, quando: datetime, dias: tuple[int, ...] | None = None) -> Resposta:
+        if not dias and quando <= now():   # "hoje às 8 da manhã" depois das 8: não cria um lembrete que já venceu
+            return Resposta(f"{JA_PASSOU} Quando eu te lembro de {texto}?")
         if (quando - now()).days > 366:
             return Resposta("Os lembretes vão até um ano.")
         criar(texto, quando, dias)

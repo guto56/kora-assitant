@@ -39,6 +39,8 @@ def check_wav(data: bytes) -> float:
         with wave.open(io.BytesIO(data)) as w:
             if w.getsampwidth() != 2 or w.getnchannels() != 1:
                 raise STTError("áudio precisa ser PCM 16 bits mono")
+            if not 4000 <= w.getframerate() <= 96000:
+                raise STTError(f"taxa de amostragem estranha ({w.getframerate()} Hz)")
             seconds = w.getnframes() / float(w.getframerate())
     except (wave.Error, EOFError) as exc:
         raise STTError(f"WAV inválido: {exc}") from None
