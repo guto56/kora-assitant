@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.util
 import json
 import logging
 import os
@@ -321,6 +322,32 @@ def versao_modelo() -> str:
     return hashlib.sha1(f"{p}:{st.st_mtime_ns}:{st.st_size}".encode()).hexdigest()[:10]
 
 
+FALTA_PRONTA = "Preparando o aprendizado…"
+FALTA_AINDA = "Não foi possível treinar agora, vou tentar de novo."
+_tentou_falta: str | None = None   # "quando" da falha por peça faltando que já tentei de novo
+
+
+def dependencias_ok() -> bool:
+    """O retreino só precisa do numpy no Python do servidor (o mesmo que roda o script)."""
+    importlib.invalidate_caches()   # o ./kora.sh pode ter instalado depois que o servidor subiu
+    return importlib.util.find_spec("numpy") is not None
+
+
+def _faltou_peca(item: dict | None) -> bool:
+    if not item or item.get("trocou"):
+        return False
+    return bool(item.get("falta")) or "falta instalar" in str(item.get("resultado", ""))
+
+
+def _para_tela(item: dict | None) -> dict | None:
+    """O resumo vai para a tela da caixinha: nunca mostra comando de instalação."""
+    if not _faltou_peca(item):
+        return item
+    item = dict(item)
+    item["resultado"] = FALTA_PRONTA if dependencias_ok() else FALTA_AINDA
+    return item
+
+
 def resumo() -> dict:
     ex = exemplos()
     cont = {r: 0 for r in ROTULOS}
@@ -339,7 +366,7 @@ def resumo() -> dict:
         "modelo": "aprendido" if servido == MODELO_APRENDIDO else "original",
         "modelo_desde": estado.get("trocado_em") if servido == MODELO_APRENDIDO else None,
         "versao": versao_modelo(),
-        "ultimo_treino": hist[-1] if hist else None,
+        "ultimo_treino": _para_tela(hist[-1]) if hist else None,
         "treinando": bool(_treinando and not _treinando.done()),
         "hora_treino": config.APRENDER_HORA,
     }
@@ -350,6 +377,16 @@ def atividade() -> None:
     """Chamado a cada pedido: o retreino espera a casa ficar quieta."""
     global _ultima_atividade
     _ultima_atividade = time.time()
+
+
+def tentar_de_novo_falta(ultimo: dict | None, ultima_atividade: float) -> bool:
+    """O último treino falhou por falta de uma peça e agora ela existe: tenta de novo sem esperar
+    a madrugada (com a caixinha parada há 10 min) e só uma vez por falha, para não ficar em laço."""
+    if not _faltou_peca(ultimo) or ultimo.get("quando") == _tentou_falta:
+        return False
+    if time.time() - ultima_atividade < 600:
+        return False
+    return dependencias_ok()
 
 
 def hora_de_treinar(agora: datetime, agenda: dict, ultima_atividade: float, novos: int) -> tuple[bool, str]:
@@ -401,6 +438,7 @@ def disparar_treino(motivo: str) -> bool:
 
 async def agendador(intervalo: float = 300) -> None:
     """Tarefa de fundo do servidor: limpa os trechos velhos e retreina uma vez por dia."""
+    global _tentou_falta
     try:
         remarcar_confiantes()
     except Exception:
@@ -417,6 +455,9 @@ async def agendador(intervalo: float = 300) -> None:
                     log.info("aprender: apaguei %d trechos com mais de %d dias", n, config.APRENDER_DIAS)
                 agenda["ultima_limpeza"], mudou = hoje, True
             if ligado():
+                ultimo = (_ler(ESTADO).get("historico") or [None])[-1]
+                if tentar_de_novo_falta(ultimo, _ultima_atividade) and disparar_treino("faltava uma peça, agora tem"):
+                    _tentou_falta = ultimo.get("quando")
                 ok, _ = hora_de_treinar(agora, agenda, _ultima_atividade, _novos_desde_ultimo())
                 if ok and disparar_treino("madrugada"):
                     agenda["ultima_tentativa"], mudou = hoje, True

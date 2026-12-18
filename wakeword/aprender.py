@@ -434,6 +434,9 @@ def decidir(atual: dict, novo: dict) -> tuple[bool, str]:
 
 
 # ============================================================================ treinar
+RESULTADO_FALTA = "Preparando o aprendizado: ainda falta uma peça neste computador. Vou tentar de novo sozinha."
+
+
 def registrar(c, item: dict, trocou_para: Path | None = None):
     c["dir"].mkdir(parents=True, exist_ok=True)
     estado = ler_json(c["estado"])
@@ -555,7 +558,9 @@ def main():
         import numpy  # noqa: F401
     except ImportError as e:
         c = caminhos()
-        registrar(c, {"trocou": False, "resultado": f"falta instalar {e.name} (pip install -r wakeword/requirements-aprender.txt)"})
+        # Texto para quem usa a caixinha: nada de comando aqui. O ./kora.sh instala a peça que falta
+        # e o servidor tenta de novo sozinho quando ela aparece (campo "falta").
+        registrar(c, {"trocou": False, "falta": e.name, "resultado": RESULTADO_FALTA})
         return 1
     return {"treinar": treinar, "resumo": resumo}[args.etapa](args)
 
