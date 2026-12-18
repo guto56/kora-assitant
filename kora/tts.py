@@ -20,7 +20,7 @@ from typing import AsyncIterator
 
 import httpx
 
-from . import config
+from . import config, rede
 
 log = logging.getLogger("kora.tts")
 
@@ -34,7 +34,7 @@ PROVIDER = config.TTS
 _sem = asyncio.Semaphore(max(1, config.TTS_CONCURRENCY))
 
 # Conexão própria com keep-alive longo: a primeira frase não paga o handshake TLS.
-http = httpx.AsyncClient(
+http = rede.cliente(
     timeout=httpx.Timeout(20.0, connect=5.0),
     limits=httpx.Limits(max_keepalive_connections=10, keepalive_expiry=300),
 )
