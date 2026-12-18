@@ -27,12 +27,12 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Literal
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from kora import aprender, config, llm, protecao, router, seguranca, skills, stt, tts
+from kora import aprender, computador, config, llm, protecao, router, seguranca, skills, stt, tts
 from kora.integrations import homeassistant, mcp_bridge, webhooks
 from kora.integrations.homeassistant import ha
 from kora.skills import lembretes
@@ -626,6 +626,8 @@ async def health():
         "tools": {name: t.group for name, t in registry.tools.items()},
         "aprender": aprender.ligado(),
         "wakeword": {"versao": aprender.versao_modelo(), "aprendido": aprender.modelo_servido() != aprender.MODELO_BASE},
+        # app do Mac (pasta mac/): quantos pareados, quantos abertos agora e se a sessão está ligada
+        "computador": {k: v for k, v in computador.hub.resumo().items() if k != "aparelhos"},
     }
 
 
@@ -651,12 +653,12 @@ class GuardaSkills:
         self.app = app_
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope["path"].startswith(("/api/skills", "/skills", "/oauth/")):
+        if scope["type"] == "http" and scope["path"].startswith(("/api/skills", "/skills", "/oauth/", "/api/computador")):
             from urllib.parse import urlsplit
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
             origin = headers.get("origin", "")
             if not _e_local(headers.get("host", "")) or (origin and not _e_local(urlsplit(origin).netloc)):
-                resp = JSONResponse({"detail": "o menu Skills só abre neste computador (localhost)"}, status_code=403)
+                resp = JSONResponse({"detail": "isto só abre neste computador (localhost)"}, status_code=403)
                 await resp(scope, receive, send)
                 return
         await self.app(scope, receive, send)
@@ -750,3 +752,55 @@ async def oauth_volta(skill_id: str, request: Request, code: str = "", state: st
             q = {"erro": f"Não deu para conectar: {exc}"}
     from urllib.parse import urlencode
     return RedirectResponse(f"/skills?{urlencode(q)}#{s.id}", status_code=303)
+
+
+# ---------------------------------------------------------------- app do Mac (pasta mac/, kora/computador.py)
+@app.websocket("/ws/computador")
+async def computador_ws(ws: WebSocket):
+    """O app do Mac fica ligado aqui. Os middlewares HTTP não veem WebSocket, então a mesma regra
+    de endereço vai aqui: só localhost (ou KORA_HOSTS) e nada de página de outro site."""
+    from urllib.parse import urlsplit
+    host = ws.headers.get("host", "")
+    origin = ws.headers.get("origin", "")
+    if not protecao.host_permitido(host) or (origin and (origin == "null" or not protecao.host_permitido(urlsplit(origin).netloc))):
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    await computador.hub.atender(ws)
+
+
+class VincularRequest(BaseModel):
+    codigo: str = Field(min_length=1, max_length=20)
+
+
+class SessaoRequest(BaseModel):
+    ativa: bool
+
+
+@app.get("/api/computador")
+async def computador_estado():
+    return computador.hub.resumo()
+
+
+@app.post("/api/computador/vincular")
+async def computador_vincular(req: VincularRequest):
+    try:
+        return await computador.hub.vincular(req.codigo)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@app.post("/api/computador/sessao")
+async def computador_sessao(req: SessaoRequest):
+    hub = computador.hub
+    if req.ativa and not hub.online():
+        raise HTTPException(409, "o app Kora não está aberto em nenhum Mac pareado")
+    await hub.definir_sessao(req.ativa, "site")
+    return hub.resumo()
+
+
+@app.delete("/api/computador/{aparelho}")
+async def computador_desvincular(aparelho: str):
+    if not await computador.hub.desvincular(aparelho):
+        raise HTTPException(404, "computador não encontrado")
+    return computador.hub.resumo()

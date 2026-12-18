@@ -1,0 +1,89 @@
+name: App do Mac
+
+# Compila e testa o app da Kora para macOS num Mac do GitHub e deixa o Kora.app zipado como artefato
+# ("Kora-mac"). O ./kora.sh baixa daqui quando o Mac não tem o Swift da Apple instalado.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Dependências do servidor
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Versão do Swift
+        run: swift --version && sw_vers
+
+      - name: Testes do app (swift test)
+        working-directory: mac
+        run: swift test
+
+      - name: "./kora.sh monta, instala e não remonta sem mudança"
+        env:
+          KORA_SO_APP: "1"
+          KORA_MAC_ABRIR: "0"
+          KORA_MAC_DESTINO: ${{ runner.temp }}/Aplicativos
+        run: |
+          cp .env.example .env
+          ./kora.sh | tee primeira.txt
+          grep -q "App do Mac atualizado" primeira.txt
+          test -x "$KORA_MAC_DESTINO/Kora.app/Contents/MacOS/Kora"
+          test "$(cat "$KORA_MAC_DESTINO/Kora.app/Contents/Resources/versao-fonte.txt")" = "$(mac/versao.sh)"
+          codesign --verify --verbose "$KORA_MAC_DESTINO/Kora.app"
+          plutil -extract LSUIElement raw "$KORA_MAC_DESTINO/Kora.app/Contents/Info.plist" | grep -q true
+          test -f "$KORA_MAC_DESTINO/Kora.app/Contents/Resources/Kora.icns"
+          ./kora.sh | tee segunda.txt
+          grep -q "App do Mac em dia" segunda.txt
+          # código mudou (como depois de um git pull): monta de novo
+          echo "// teste" >> mac/Sources/KoraMac/Config.swift
+          ./kora.sh | tee terceira.txt
+          grep -q "App do Mac atualizado" terceira.txt
+          git checkout -- mac/Sources/KoraMac/Config.swift
+          rm -f .env
+
+      - name: Ponta a ponta (app + servidor de verdade)
+        env:
+          PYTHON: python
+          KORA_LOGS: ${{ runner.temp }}/logs
+        run: |
+          mac/montar.sh
+          mac/testes/ponta-a-ponta.sh mac/build/Kora.app
+
+      - name: Empacotar o app
+        run: |
+          cd mac/build
+          ditto -c -k --sequesterRsrc --keepParent Kora.app Kora-mac.zip
+          ls -la Kora-mac.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kora-mac
+          path: mac/build/Kora-mac.zip
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: registros-do-teste
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+          retention-days: 7

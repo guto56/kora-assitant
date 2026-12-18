@@ -39,6 +39,43 @@ os dois sozinho, e a página reconecta o microfone e o servidor a cada 3 segundo
 Para desligar: Ctrl+C no terminal.
 Para gravar a sua voz e a da família (melhora o modelo da wake word): http://localhost:8000/gravar.
 
+## App da Kora no Mac
+
+Um app pequeno para a barra de cima do macOS (sem ícone no Dock), feito em Swift, em `mac/`.
+Por enquanto ele só mostra que a Kora está conectada no computador: ainda não mexe em nada.
+
+**Instalar e atualizar:** não precisa fazer nada além do de sempre. No Mac, o `./kora.sh` confere o
+app toda vez que liga: se o código do app mudou (depois de um `git pull`), ele monta de novo, troca o
+app em `~/Applications/Kora.app` e abre; se está em dia, só abre. A Kora não espera por isso.
+Para montar ele precisa do Swift da Apple, uma vez só: `xcode-select --install`. Sem o Swift, ele
+tenta baixar o app pronto do GitHub (com o `gh` instalado e logado). Para não mexer no app:
+`KORA_MAC_APP=off` no `.env`.
+
+- Montar na mão: `mac/montar.sh` (sai em `mac/build/Kora.app`); montar, instalar e abrir: `mac/atualizar.sh`.
+- Pronto para baixar: cada build verde do workflow **App do Mac** (GitHub Actions) deixa o
+  `Kora-mac.zip` como artefato. O app não tem assinatura paga da Apple, então o app baixado pelo
+  navegador abre com aviso: clique com o botão direito no `Kora.app` e em **Abrir**; no macOS 15,
+  se não aparecer a opção, vá em **Ajustes do Sistema › Privacidade e Segurança › Abrir Mesmo Assim**,
+  ou rode `xattr -dr com.apple.quarantine ~/Applications/Kora.app`. O app montado pelo `./kora.sh`
+  não tem esse aviso.
+
+**Parear (uma vez):** abra o app. Ele mostra um código de 6 números (vale 5 minutos). No site da
+Kora, em **Ajustes › Computador**, digite o código e aperte **Vincular**. O app guarda a chave no
+Keychain e, dali em diante, conecta sozinho sempre que a Kora estiver ligada.
+
+**Usar:** "Kora, conecta no meu computador" (ou "acessa meu computador", "entra no meu Mac"…) acende
+o mascote na barra de cima, que respira e pisca, e mostra a ilha "Kora conectada" embaixo do notch.
+"Kora, desconecta" apaga. Dá pra juntar com o modo conversa: "Kora, conecta no meu computador e ativa
+o modo livre de 3 minutos". O menu do mascote também tem Conectar agora / Desconectar, o código,
+Desvincular, abrir ao iniciar o Mac e o endereço da Kora (padrão `http://localhost:8000`). Nos
+Ajustes do site aparece cada Mac pareado, se está aberto, e os botões Conectar e Desvincular.
+
+| Mascote | Quer dizer |
+| --- | --- |
+| apagado (cinza) | a Kora está desligada, ou este Mac ainda não foi pareado |
+| contorno | pareado, Kora em espera |
+| ciano, respirando | Kora conectada no computador |
+
 ## Skills (como no app da Alexa)
 
 Tudo o que a Kora sabe fazer está em **http://localhost:8000/skills** (ou no botão "Skills" da
@@ -67,6 +104,7 @@ mudar os ajustes e conectar ou desconectar contas.
 | Notícias | "quais as notícias?", "últimas notícias", "manchetes de hoje" | nada: manchetes da Agência Brasil (RSS aberto). Dá pra trocar o feed e quantas manchetes no menu |
 | Pesquisa na web | "quanto tá a gasolina?", "quem ganhou o jogo do Flamengo?", "notícias do Flamengo" | `OPENROUTER_API_KEY` |
 | Modo conversa | "Kora, modo conversa" liga uma conversa livre: você fala à vontade sem dizer "Kora" por até 3 minutos (anel rosa e o tempo que falta na tela). "Encerra a conversa", "chega de conversa" ou "para" desliga | nada |
+| Computador (Mac) | "Kora, conecta no meu computador", "acessa meu computador", "Kora, desconecta", "conecta no meu computador e ativa o modo livre de 3 minutos" | o app da Kora no Mac aberto e pareado (veja "App da Kora no Mac") |
 
 O que você muda no menu fica em `.kora/skills.json`, neste computador (fora do git, só o seu usuário
 lê). O menu só abre pelo próprio computador (localhost) e recusa pedidos vindos de outros sites.
@@ -231,6 +269,10 @@ texto, para depurar). Chaves, tokens e códigos de login nunca aparecem no log.
 - **Chaves**: ficam só no `.env` do servidor. O navegador não recebe nenhuma, e o log troca chaves,
   tokens e códigos de login por `***`.
 - A página não abre dentro de outro site (contra clique disfarçado) e `/docs` está desligado.
+- **App do Mac**: só conecta quem pareou com o código de 6 números, que vale 5 minutos e é cancelado
+  depois de 5 erros. O servidor guarda só o hash da chave do app (`.kora/computador.json`, arquivo 600);
+  a chave fica no Keychain do Mac. O WebSocket do app segue as mesmas regras de endereço (localhost e
+  `KORA_HOSTS`) e recusa páginas de outros sites; vincular e desvincular só pelo próprio computador.
 
 ## Chaves
 
@@ -257,6 +299,9 @@ Com as duas chaves de voz, `KORA_TTS_PROVIDER=elevenlabs` ou `cartesia` escolhe 
 - `DELETE /api/aprender` apaga os trechos guardados (`?modelo=true` também volta ao modelo original)
 - `POST /api/aprender/perdido` um "Kora" que o Chrome ouviu e o modelo perdeu; `POST /api/aprender/treinar` treina agora
 - `GET /api/wakeword/kora.onnx` o modelo do "Kora" que a caixinha usa (o aprendido, se já houver)
+- `WS /ws/computador` o app do Mac (pareamento, chave e sessão); `GET /api/computador` Macs pareados e se
+  a Kora está conectada; `POST /api/computador/vincular` (`{"codigo": "123456"}`); `POST /api/computador/sessao`
+  (`{"ativa": true}`); `DELETE /api/computador/{id}` desvincula. Só respondem em localhost.
 
 ## Testes
 
@@ -270,7 +315,9 @@ tests/rodar.sh clima      # só os que têm "clima" no nome
 Ele usa o pytest se estiver instalado (`.venv/bin/pip install pytest`), e cada arquivo roda no seu
 próprio processo, como abaixo; sem pytest, roda um por um do mesmo jeito. Também dá para chamar o
 pytest direto: `.venv/bin/python -m pytest tests`. No GitHub, os mesmos testes rodam sozinhos a cada
-push e pull request para a main (`.github/workflows/testes.yml`).
+push e pull request para a main (`.github/workflows/testes.yml`). O app do Mac tem os seus:
+`cd mac && swift test` e o teste de ponta a ponta `mac/testes/ponta-a-ponta.sh` (app + servidor de verdade),
+que rodam num Mac do GitHub (`.github/workflows/mac.yml`).
 
 Um arquivo de cada vez:
 
@@ -285,6 +332,7 @@ python tests/test_seguranca.py  # identidade, jailbreak, injection na pesquisa e
 python tests/test_seguranca_servidor.py  # só localhost, outros sites, tamanho, limite de pedidos, log sem segredos
 python tests/test_seguranca.py --real  # as mesmas perguntas no modelo de verdade (usa a chave do .env, gasta centavos)
 python tests/test_skills.py     # skills, menu, timers, comandos, casa e modo conversa
+python tests/test_computador.py # app do Mac: código, chave, reconexão, voz, site e só localhost
 python tests/test_ar.py         # ar Gree simulado (firmware antigo e novo): achar, ligar, temperatura, timer, menu
 python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)
 python tests/test_alexa_locais.py  # contas, conversões, datas e feriados, sorteios e hora em outras cidades

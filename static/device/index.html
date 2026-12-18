@@ -107,6 +107,24 @@
   .aprend-botoes { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
   .aprend-botoes button { background: #10131a; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; cursor: pointer; }
   .aprend-botoes button[data-armed="1"] { border-color: #e06c6c; color: #ffb3b3; }
+  .pc { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 13px; }
+  .pc h3 { margin: 0 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
+  .pc p { margin: 0 0 6px; }
+  .pc .nota { color: var(--muted); font-size: 12px; }
+  .pc-form { display: flex; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
+  .pc-form input { background: #10131a; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px;
+    font-size: 16px; letter-spacing: .18em; width: 9.5em; font-variant-numeric: tabular-nums; }
+  .pc-form button, .pc-lista button { background: #10131a; color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+    padding: 6px 10px; font-size: 12.5px; cursor: pointer; }
+  .pc-lista { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 6px; }
+  .pc-lista li { display: flex; align-items: center; gap: 8px; }
+  .pc-lista .dot { width: 8px; height: 8px; border-radius: 50%; background: #3a3f4b; }
+  .pc-lista .dot.on { background: var(--speaking); }
+  .pc-lista .dot.sessao { background: var(--armed); box-shadow: 0 0 8px var(--armed); }
+  .pc-lista li span.nome { flex: 1; }
+  .pc-lista button[data-armed="1"] { border-color: #e06c6c; color: #ffb3b3; }
+  #pcMsg.erro { color: #ffb3b3; }
+  #pcMsg.ok { color: #9fd3b8; }
 </style>
 </head>
 <body data-state="off">
@@ -187,6 +205,19 @@
         </div>
         <p class="nota">Os trechos ficam só neste computador. Com “Chrome conferindo”, o reconhecimento do Chrome
           (do Google) também ouve, como no modo antigo. Detalhes no README.</p>
+      </div>
+      <div class="pc" id="pc">
+        <h3>Computador (app do Mac)</h3>
+        <p id="pcInfo">Carregando…</p>
+        <ul class="pc-lista" id="pcLista"></ul>
+        <form class="pc-form" id="pcForm" autocomplete="off">
+          <input id="pcCodigo" inputmode="numeric" maxlength="7" placeholder="000 000" aria-label="Código do app do Mac" />
+          <button type="submit">Vincular</button>
+        </form>
+        <p id="pcMsg"></p>
+        <p class="nota">Abra o app Kora no Mac: sem vínculo ele mostra um código de 6 dígitos. Digite aqui.
+          Depois é só dizer “Kora, conecta no meu computador” (ou “desconecta”). Por enquanto ela só mostra que está
+          conectada, ainda não mexe no computador.</p>
       </div>
     </div>
 

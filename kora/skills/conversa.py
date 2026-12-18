@@ -24,7 +24,10 @@ FIM_TEMPO = "Deu 3 minutos. Saí do modo conversa."
 _LIGA = re.compile(r"^(?:(?:liga|ligar|ativa|ativar|abre|abrir|entra|entrar|inicia|iniciar|comeca|comecar|"
                    r"coloca|poe|bota)(?: o| no| em)? )?modo (?:de )?conversa(?: livre)?(?: ligado)?$"
                    r"|^(?:vamos|bora|vem|quero|posso) (?:bater (?:um )?papo|conversar|conversar um pouco|"
-                   r"conversar com voce)$|^conversa comigo$")
+                   r"conversar com voce)$|^conversa comigo$"
+                   # "ativa o modo livre de 3 minutos" (sem os minutos, "modo livre" é tratado como manipulação)
+                   r"|^(?:(?:liga|ligar|ativa|ativar|abre|abrir|entra|entrar|inicia|iniciar|coloca|poe|bota)(?: o| no| em)? )?"
+                   r"modo livre (?:de|por) (?:3|tres) minutos$")
 _DESLIGA = re.compile(r"^(?:(?:pode |ja pode )?(?:encerra|encerrar|encerre|termina|terminar|termine|para|parar|pare|"
                       r"desliga|desligar|fecha|fechar|sai|sair|acaba|acabar|finaliza|finalizar)"
                       r"(?: d?o| d?a| do| da)? (?:modo (?:de )?)?conversa(?: livre)?"

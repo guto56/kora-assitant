@@ -6,3 +6,7 @@ venv/
 wakeword/dados/
 node_modules/
 .kora/
+
+mac/build/
+mac/.build/
+mac/.swiftpm/
