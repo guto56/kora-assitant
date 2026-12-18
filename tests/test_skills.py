@@ -188,9 +188,9 @@ def test_conversa_opcoes() -> None:
 
 def test_registro_tem_tudo() -> None:
     ids = [s.id for s in skills.REGISTRO]
-    for esperado in ("comandos", "timers", "hora", "casa", "pesquisa", "conversa"):
+    for esperado in ("comandos", "timers", "clima", "hora", "casa", "pesquisa", "conversa"):
         assert esperado in ids, ids
-    assert ids.index("comandos") < ids.index("timers") < ids.index("casa") < ids.index("pesquisa")
+    assert ids.index("comandos") < ids.index("timers") < ids.index("clima") < ids.index("casa") < ids.index("pesquisa")
     for s in skills.REGISTRO:
         m = s.para_menu()
         assert m["nome"] and m["descricao"] and isinstance(m["exemplos"], list), s.id
