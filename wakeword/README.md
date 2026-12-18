@@ -124,7 +124,10 @@ Você não precisa gravar nada: a caixinha aprende com o dia a dia.
    `/api/wakeword/kora.onnx`. A página confere a versão a cada 3 segundos e troca o modelo sem desligar
    (aparece no Registro: "Modelo do “Kora” atualizado").
 
-O que precisa: `numpy`, `onnxruntime` e `onnx` (`wakeword/requirements-aprender.txt`); o `./kora.sh` instala.
+O que precisa: só `numpy` (`wakeword/requirements-aprender.txt`); o `./kora.sh` instala. Os modelos `.onnx` rodam
+num leitor próprio em numpy (`wakeword/onnx_numpy.py`), porque o `onnxruntime` demora a sair para cada Python novo
+(no 3.15 ainda não tinha). Os embeddings de cada trecho ficam guardados ao lado do áudio (`.emb*.npz`), então só os
+trechos novos pesam no retreino; somem junto com o áudio (30 dias ou o botão de apagar).
 O resultado de cada treino aparece em **Ajustes → Aprendizado** e em `wakeword/dados/modelo/treino.log`.
 "Treinar agora" roda na hora; "Voltar ao modelo original" desfaz o aprendido. Se você treinar do zero de novo
 (`kora_ww.py`), o aprendido antigo deixa de valer e o próximo retreino parte do modelo novo.

@@ -1,4 +1,3 @@
 # Só para o retreino automático do "Kora" (wakeword/aprender.py). O ./kora.sh instala sozinho.
+# Só numpy: os modelos .onnx rodam no wakeword/onnx_numpy.py (o onnxruntime não sai para todo Python).
 numpy>=1.26
-onnxruntime>=1.17
-onnx>=1.15

@@ -23,7 +23,9 @@ O que ele faz:
   python wakeword/aprender.py treinar     # o servidor chama isto uma vez por dia
   python wakeword/aprender.py resumo      # quantos trechos de cada tipo
 
-Precisa de: numpy, onnxruntime, onnx (wakeword/requirements-aprender.txt; o ./kora.sh instala).
+Precisa só de numpy (wakeword/requirements-aprender.txt; o ./kora.sh instala). Os modelos .onnx rodam
+num leitor próprio em numpy (wakeword/onnx_numpy.py), porque o onnxruntime demora a sair para cada
+Python novo (no 3.15 ainda não tinha).
 """
 from __future__ import annotations
 
@@ -37,6 +39,8 @@ import wave
 import zlib
 from datetime import datetime
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # para achar o onnx_numpy.py
 
 AQUI = Path(__file__).resolve().parent
 RAIZ = AQUI.parent
@@ -111,16 +115,12 @@ class Features:
     com o próprio piso de -80 dB, depois o embedding do openWakeWord a cada 80 ms."""
 
     def __init__(self):
-        import onnx
-        import onnxruntime as ort
-        o = ort.SessionOptions()
-        o.intra_op_num_threads = max(1, (os.cpu_count() or 2) // 2)
-        m = onnx.load(str(MODELOS / "melspectrogram.onnx"))
-        corte = next(n for n in m.graph.node if n.op_type == "ReduceMax")
-        self._db = corte.input[0]
-        m.graph.output.append(onnx.helper.make_tensor_value_info(self._db, onnx.TensorProto.FLOAT, None))
-        self.mel = ort.InferenceSession(m.SerializeToString(), o, providers=["CPUExecutionProvider"])
-        self.emb = ort.InferenceSession(str(MODELOS / "embedding_model.onnx"), o, providers=["CPUExecutionProvider"])
+        from onnx_numpy import Sessao
+        self.mel = Sessao(MODELOS / "melspectrogram.onnx")
+        corte = next(n for n in self.mel.m.nos if n["op"] == "ReduceMax")
+        self._db = corte["entradas"][0]
+        self.emb = Sessao(MODELOS / "embedding_model.onnx")
+        self.versao = hash_arquivo(MODELOS / "melspectrogram.onnx")[:8] + hash_arquivo(MODELOS / "embedding_model.onnx")[:8]
 
     def fluxo(self, x):
         """Áudio -> (embeddings a cada 80 ms (n, 96), número do pedaço de cada um, contando de 1)."""
@@ -130,27 +130,44 @@ class Features:
         idx = np.arange(n_ch)[:, None] * 1280 + np.arange(1760)[None]
         ch = (x[idx] * 32767).astype(np.float32)
         mels = []
-        for i in range(0, len(ch), 4096):
-            db = self.mel.run([self._db], {"input": ch[i: i + 4096]})[0]
+        for i in range(0, len(ch), 1024):
+            db = self.mel.run([self._db], {"input": ch[i: i + 1024]})[0]
             piso = db.reshape(len(db), -1).max(axis=1) - 80.0
             db = np.maximum(db, piso[:, None, None, None])
             mels.append((db[:, 0] / 10 + 2).reshape(-1, 32))
         mel = np.concatenate(mels)
         fins = np.arange(80, len(mel) + 1, 8)
         jan = np.stack([mel[f - 76: f] for f in fins]).reshape(-1, 76, 32, 1).astype(np.float32)
-        emb = np.concatenate([self.emb.run(None, {"input_1": jan[i: i + 4096]})[0] for i in range(0, len(jan), 4096)])
+        emb = np.concatenate([self.emb.run(None, {"input_1": jan[i: i + 256]})[0] for i in range(0, len(jan), 256)])
         return emb.reshape(len(fins), 96), fins // 8
 
 
 PAD_ANTES, PAD_DEPOIS = 1.0, 0.6
 
 
-def janelas(feats: Features, x):
+def janelas(feats: Features, x, cache: Path | None = None):
     """Janelas de 2 s (16 embeddings), uma a cada 80 ms, como ao vivo (a caixinha já estava ouvindo
-    antes da fala). Devolve (J (n, 16, 96), fim de cada janela em segundos desde o início do trecho)."""
+    antes da fala). Devolve (J (n, 16, 96), fim de cada janela em segundos desde o início do trecho).
+    Com `cache`, guarda os embeddings ao lado do trecho (são o passo lento) e reaproveita na próxima noite."""
     import numpy as np
-    xp = np.concatenate([np.zeros(int(PAD_ANTES * SR), np.float32), x, np.zeros(int(PAD_DEPOIS * SR), np.float32)])
-    emb, ch = feats.fluxo(xp)
+    emb = ch = None
+    if cache is not None and cache.exists():
+        try:
+            d = np.load(cache)
+            if str(d["versao"]) == feats.versao and int(d["n"]) == len(x):
+                emb, ch = d["emb"], d["ch"]
+        except Exception:
+            emb = None
+    if emb is None:
+        xp = np.concatenate([np.zeros(int(PAD_ANTES * SR), np.float32), x, np.zeros(int(PAD_DEPOIS * SR), np.float32)])
+        emb, ch = feats.fluxo(xp)
+        if cache is not None:
+            try:
+                tmp = cache.with_name(cache.name + ".tmp.npz")
+                np.savez(tmp, emb=emb.astype(np.float32), ch=ch, versao=feats.versao, n=len(x))
+                os.replace(tmp, cache)
+            except OSError:
+                pass
     J = np.lib.stride_tricks.sliding_window_view(emb, (N_EMB, 96))[:, 0]
     t = (ch[N_EMB - 1:] * 1280 - 480) / SR - PAD_ANTES
     return J.astype(np.float32), t
@@ -232,8 +249,10 @@ def montar(feats, exs, rng, aumentar: bool):
             continue
         dur = len(x) / SR
         a = ancora(m, x)
-        for k, v in enumerate(variacoes(x, rng) if aumentar else [x]):
-            J, t = janelas(feats, v)
+        # o ruído de cada trecho é sempre o mesmo (semente pelo id), assim os embeddings ficam guardados
+        rv = np.random.default_rng(zlib.crc32(str(m.get("id")).encode()))
+        for k, v in enumerate(variacoes(x, rv) if aumentar else [x]):
+            J, t = janelas(feats, v, Path(m["_wav"]).with_suffix(f".emb{k}.npz"))
             y, w, g = rotular_janelas(m, t, a, dur)
             usar = g != None  # noqa: E711
             if not usar.any():
@@ -272,9 +291,8 @@ class Cabeca:
         """Lê o kora.onnx (a normalização está dentro de W1) e separa de novo com a média e o desvio
         destes dados: o resultado é exatamente o mesmo modelo, só que bom de ajustar."""
         import numpy as np
-        import onnx
-        from onnx import numpy_helper
-        ini = {i.name: numpy_helper.to_array(i) for i in onnx.load(str(caminho)).graph.initializer}
+        from onnx_numpy import Modelo
+        ini = Modelo(caminho).iniciais
         X = X.reshape(len(X), -1)
         mu, sd = X.mean(0), X.std(0) + 1e-3
         p = {k: ini[k] for k in ("W1", "b1", "W2", "b2", "W3", "b3")}
@@ -327,25 +345,11 @@ class Cabeca:
         return float(np.sum(w * (np.logaddexp(0, z) - y * z)) / np.sum(w))
 
     def exportar(self, caminho: Path):
-        import numpy as np
-        import onnx
-        from onnx import TensorProto, helper, numpy_helper
+        from onnx_numpy import gravar_cabeca
         p = dict(self.p)
         p["W1"] = self.p["W1"] / self.sd[:, None]
         p["b1"] = self.p["b1"] - (self.mu / self.sd) @ self.p["W1"]
-        nos = [
-            helper.make_node("Flatten", ["input"], ["x"], axis=1),
-            helper.make_node("Gemm", ["x", "W1", "b1"], ["g1"]), helper.make_node("Relu", ["g1"], ["h1"]),
-            helper.make_node("Gemm", ["h1", "W2", "b2"], ["g2"]), helper.make_node("Relu", ["g2"], ["h2"]),
-            helper.make_node("Gemm", ["h2", "W3", "b3"], ["z"]), helper.make_node("Sigmoid", ["z"], ["score"]),
-        ]
-        ini = [numpy_helper.from_array(v.astype(np.float32), k) for k, v in p.items()]
-        gr = helper.make_graph(nos, "kora", [helper.make_tensor_value_info("input", TensorProto.FLOAT, [None, N_EMB, 96])],
-                               [helper.make_tensor_value_info("score", TensorProto.FLOAT, [None, 1])], ini)
-        mo = helper.make_model(gr, opset_imports=[helper.make_opsetid("", 13)], producer_name="kora_aprender")
-        mo.ir_version = 8
-        onnx.checker.check_model(mo)
-        onnx.save(mo, str(caminho))
+        gravar_cabeca(caminho, p, N_EMB, 96)
 
 
 def ajustar(net: Cabeca, X, y, w, rng, epocas=25, lr=3e-4, lote=256, drop=0.1, ancora_l2=1e-3, peso_neg=3.0):
@@ -367,8 +371,8 @@ def ajustar(net: Cabeca, X, y, w, rng, epocas=25, lr=3e-4, lote=256, drop=0.1, a
 # ============================================================================ comparar e decidir
 def pontuar(caminho: Path, X):
     import numpy as np
-    import onnxruntime as ort
-    s = ort.InferenceSession(str(caminho), providers=["CPUExecutionProvider"])
+    from onnx_numpy import Sessao
+    s = Sessao(caminho)
     X = X.astype(np.float32)
     return np.concatenate([s.run(None, {"input": X[i: i + 4096]})[0][:, 0] for i in range(0, len(X), 4096)]) if len(X) else np.zeros(0)
 
@@ -545,8 +549,6 @@ def main():
     args = ap.parse_args()
     try:
         import numpy  # noqa: F401
-        import onnx  # noqa: F401
-        import onnxruntime  # noqa: F401
     except ImportError as e:
         c = caminhos()
         registrar(c, {"trocou": False, "resultado": f"falta instalar {e.name} (pip install -r wakeword/requirements-aprender.txt)"})

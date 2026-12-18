@@ -106,7 +106,8 @@ python tests/test_resposta.py
 python tests/test_sem_inventar.py
 python tests/test_nuvem_mock.py
 python tests/test_aprender.py   # rótulo automático, guardar/apagar, agenda e decisão de troca
-python tests/test_retreino.py   # retreino de verdade com trechos de teste (precisa de wakeword/requirements-aprender.txt)
+python tests/test_retreino.py   # retreino de verdade com trechos de teste (precisa só de numpy)
+python tests/test_onnx_numpy.py # o leitor de .onnx em numpy dá as mesmas notas de sempre
 ```
 
 ## Protocolo caixinha ↔ nuvem

@@ -6,7 +6,7 @@ Confere, numa pasta temporária:
      passa a servir o aprendido; as falas de referência continuam acordando a Kora
   3. um modelo estragado (que dispara sempre) nunca seria trocado: a comparação barra
 
-Precisa de numpy, onnx e onnxruntime (pip install -r wakeword/requirements-aprender.txt).
+Precisa só de numpy (pip install -r wakeword/requirements-aprender.txt).
 Leva uns 20 segundos.
 
 Rodar:  python tests/test_retreino.py
@@ -27,8 +27,6 @@ sys.path.insert(0, str(ROOT / "wakeword"))
 
 try:
     import numpy as np
-    import onnx  # noqa: F401
-    import onnxruntime  # noqa: F401
 except ImportError as e:
     print(f"pulado: falta {e.name} (pip install -r wakeword/requirements-aprender.txt)")
     sys.exit(0)
@@ -115,9 +113,19 @@ with tempfile.TemporaryDirectory() as tmp:
         s = float(A.pontuar(aprendido, A.janelas(feats, A.ler_wav(f))[0]).max())
         ok(s >= A.LIMIAR, f"o aprendido ainda acorda com {f.name} ({s:.2f})")
     # mesmo formato de entrada e saída que a caixinha usa
-    import onnxruntime as ort
-    sess = ort.InferenceSession(str(aprendido), providers=["CPUExecutionProvider"])
-    ok(sess.get_inputs()[0].name == "input" and sess.get_outputs()[0].shape[-1] == 1, "entrada/saída iguais às do original")
+    from onnx_numpy import Modelo
+    mo = Modelo(aprendido)
+    ok(mo.entradas == ["input"] and mo.saidas == ["score"], "entrada/saída iguais às do original")
+    try:
+        import onnxruntime as ort   # se tiver, confere que o onnxruntime abre e dá a mesma nota
+        sess = ort.InferenceSession(str(aprendido), providers=["CPUExecutionProvider"])
+        J = A.janelas(feats, A.ler_wav(A.FIXTURES[0]))[0]
+        d = float(np.abs(sess.run(None, {"input": J})[0][:, 0] - A.pontuar(aprendido, J)).max())
+        ok(d < 1e-4, f"onnxruntime abre o modelo gravado e dá a mesma nota (diferença {d:.1e})")
+    except ImportError:
+        print("(sem onnxruntime aqui: pulei a conferência com ele)")
+    ncache = len(list((dados / "uso").glob("*/*.emb*.npz")))
+    ok(ncache > 0, f"embeddings guardados ao lado dos trechos ({ncache} arquivos)")
 
     # o servidor passa a servir o aprendido
     env = dict(os.environ, KORA_DADOS_APRENDER=str(dados))
