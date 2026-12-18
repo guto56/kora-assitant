@@ -1,0 +1,128 @@
+{
+ "horas_sem_kora": 1.0,
+ "kora_no_fluxo": 2000,
+ "limiares": {
+  "0.2 x1": {
+   "acerto_ao_vivo": 0.776,
+   "falsos_por_hora": 468.6,
+   "falsos_no_fluxo_com_kora": 578,
+   "janelas_acerto": 0.805,
+   "janelas_falso": 0.0905
+  },
+  "0.3 x1": {
+   "acerto_ao_vivo": 0.755,
+   "falsos_por_hora": 290.75,
+   "falsos_no_fluxo_com_kora": 329,
+   "janelas_acerto": 0.714,
+   "janelas_falso": 0.0558
+  },
+  "0.4 x1": {
+   "acerto_ao_vivo": 0.711,
+   "falsos_por_hora": 165.86,
+   "falsos_no_fluxo_com_kora": 185,
+   "janelas_acerto": 0.639,
+   "janelas_falso": 0.037
+  },
+  "0.5 x1": {
+   "acerto_ao_vivo": 0.644,
+   "falsos_por_hora": 89.92,
+   "falsos_no_fluxo_com_kora": 99,
+   "janelas_acerto": 0.552,
+   "janelas_falso": 0.0258
+  },
+  "0.6 x1": {
+   "acerto_ao_vivo": 0.579,
+   "falsos_por_hora": 61.95,
+   "falsos_no_fluxo_com_kora": 64,
+   "janelas_acerto": 0.479,
+   "janelas_falso": 0.0162
+  },
+  "0.7 x1": {
+   "acerto_ao_vivo": 0.499,
+   "falsos_por_hora": 35.97,
+   "falsos_no_fluxo_com_kora": 42,
+   "janelas_acerto": 0.415,
+   "janelas_falso": 0.0104
+  },
+  "0.8 x1": {
+   "acerto_ao_vivo": 0.409,
+   "falsos_por_hora": 16.99,
+   "falsos_no_fluxo_com_kora": 20,
+   "janelas_acerto": 0.326,
+   "janelas_falso": 0.0052
+  },
+  "0.9 x1": {
+   "acerto_ao_vivo": 0.281,
+   "falsos_por_hora": 4.0,
+   "falsos_no_fluxo_com_kora": 9,
+   "janelas_acerto": 0.203,
+   "janelas_falso": 0.0013
+  },
+  "0.2 x2": {
+   "acerto_ao_vivo": 0.761,
+   "falsos_por_hora": 310.74,
+   "falsos_no_fluxo_com_kora": 349,
+   "janelas_acerto": 0.805,
+   "janelas_falso": 0.0905
+  },
+  "0.3 x2": {
+   "acerto_ao_vivo": 0.71,
+   "falsos_por_hora": 154.87,
+   "falsos_no_fluxo_com_kora": 163,
+   "janelas_acerto": 0.714,
+   "janelas_falso": 0.0558
+  },
+  "0.4 x2": {
+   "acerto_ao_vivo": 0.636,
+   "falsos_por_hora": 91.92,
+   "falsos_no_fluxo_com_kora": 91,
+   "janelas_acerto": 0.639,
+   "janelas_falso": 0.037
+  },
+  "0.5 x2": {
+   "acerto_ao_vivo": 0.559,
+   "falsos_por_hora": 59.95,
+   "falsos_no_fluxo_com_kora": 42,
+   "janelas_acerto": 0.552,
+   "janelas_falso": 0.0258
+  },
+  "0.6 x2": {
+   "acerto_ao_vivo": 0.485,
+   "falsos_por_hora": 31.97,
+   "falsos_no_fluxo_com_kora": 29,
+   "janelas_acerto": 0.479,
+   "janelas_falso": 0.0162
+  },
+  "0.7 x2": {
+   "acerto_ao_vivo": 0.408,
+   "falsos_por_hora": 16.99,
+   "falsos_no_fluxo_com_kora": 14,
+   "janelas_acerto": 0.415,
+   "janelas_falso": 0.0104
+  },
+  "0.8 x2": {
+   "acerto_ao_vivo": 0.318,
+   "falsos_por_hora": 7.99,
+   "falsos_no_fluxo_com_kora": 11,
+   "janelas_acerto": 0.326,
+   "janelas_falso": 0.0052
+  },
+  "0.9 x2": {
+   "acerto_ao_vivo": 0.199,
+   "falsos_por_hora": 1.0,
+   "falsos_no_fluxo_com_kora": 5,
+   "janelas_acerto": 0.203,
+   "janelas_falso": 0.0013
+  }
+ },
+ "arquivos": {
+  "so-kora.wav": {
+   "maior_score": 0.935,
+   "em_s": 1.05
+  },
+  "fala-kora.wav": {
+   "maior_score": 0.953,
+   "em_s": 1.61
+  }
+ }
+}

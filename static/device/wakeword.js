@@ -20,11 +20,17 @@
   const N_EMB = 16;       // embeddings que o classificador vê
 
   /* Limiar por sensibilidade e quantos pedaços de 80 ms seguidos precisam passar dele.
-     Vem da avaliação do treino (static/device/models/kora.avaliacao.json). */
+     Vem da avaliação do treino (static/device/models/kora.avaliacao.json), em vozes
+     sintéticas que o modelo nunca ouviu e 1 h de fala sem "Kora" cheia de palavras parecidas:
+       baixa  0.9 x1: pega 28% dos "Kora", ~4 falsos por hora
+       média  0.7 x1: pega 50%, ~36 falsos por hora
+       alta   0.5 x1: pega 64%, ~90 falsos por hora
+     Os falsos disparos são barrados pela checagem na nuvem (a transcrição tem que começar
+     com "Kora"), mas cada um gasta uma transcrição. Treine com as suas gravações para melhorar. */
   const SENSITIVITY = {
-    baixa: { threshold: 0.8, consecutive: 2 },
-    media: { threshold: 0.6, consecutive: 2 },
-    alta: { threshold: 0.4, consecutive: 1 },
+    baixa: { threshold: 0.9, consecutive: 1 },
+    media: { threshold: 0.7, consecutive: 1 },
+    alta: { threshold: 0.5, consecutive: 1 },
   };
 
   class WakeModel {

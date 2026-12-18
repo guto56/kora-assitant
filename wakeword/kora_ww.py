@@ -389,54 +389,71 @@ def fazer_ruidos(rng: np.random.Generator, falas: list[np.ndarray], segundos=600
 
 # ============================================================================ features (openWakeWord)
 class Features:
+    """Igual ao que a página faz ao vivo (e ao openWakeWord): o mel é calculado em pedaços de
+    1280 amostras (80 ms) + 480 de contexto, um pedaço por vez. Isso importa: o melspectrogram.onnx
+    corta o piso em (máximo da entrada - 80 dB), e o máximo é da entrada INTEIRA. Calcular o mel
+    de 2 s de uma vez (ou de vários pedaços num lote só) dá números diferentes do ao vivo.
+    Aqui o lote passa pelo modelo sem esse corte e o corte é feito por pedaço, em numpy."""
+
     def __init__(self, threads: int = 0):
+        import onnx
         o = ort.SessionOptions()
         if threads:
             o.intra_op_num_threads = threads
-        self.mel = ort.InferenceSession(str(BASE / "melspectrogram.onnx"), o, providers=["CPUExecutionProvider"])
+        m = onnx.load(str(BASE / "melspectrogram.onnx"))
+        corte = next(n for n in m.graph.node if n.op_type == "ReduceMax")   # dB antes do corte
+        self._db = corte.input[0]
+        m.graph.output.append(onnx.helper.make_tensor_value_info(self._db, onnx.TensorProto.FLOAT, None))
+        self.mel = ort.InferenceSession(m.SerializeToString(), o, providers=["CPUExecutionProvider"])
         self.emb = ort.InferenceSession(str(BASE / "embedding_model.onnx"), o, providers=["CPUExecutionProvider"])
 
-    def melspec(self, x: np.ndarray) -> np.ndarray:
-        """x: (lote, amostras) em -1..1. O openWakeWord espera a escala do int16, por isso o *32767."""
-        y = self.mel.run(None, {"input": (x * 32767).astype(np.float32)})[0]
-        return y[:, 0] / 10 + 2          # (lote, quadros, 32) já com a mesma transformação do openWakeWord
-
-    def embeddings(self, mel: np.ndarray, passo: int = 8) -> np.ndarray:
-        """mel: (lote, quadros, 32) -> (lote, n, 96), janelas de 76 quadros a cada 8."""
-        b, q, _ = mel.shape
-        idx = list(range(0, q - 76 + 1, passo))
-        jan = np.stack([mel[:, i: i + 76] for i in idx], axis=1).reshape(-1, 76, 32, 1).astype(np.float32)
+    def mel_pedacos(self, ch: np.ndarray) -> np.ndarray:
+        """ch: (M, 1760) em -1..1 -> (M, 8, 32), cada linha como se fosse a única (igual ao vivo)."""
         out = []
-        for i in range(0, len(jan), 4096):
-            out.append(self.emb.run(None, {"input_1": jan[i: i + 4096]})[0])
-        return np.concatenate(out).reshape(b, len(idx), 96)
+        for i in range(0, len(ch), 8192):
+            x = (ch[i: i + 8192] * 32767).astype(np.float32)   # o openWakeWord trabalha na escala do int16
+            db = self.mel.run([self._db], {"input": x})[0]       # (m, 1, 8, 32)
+            piso = db.reshape(len(db), -1).max(axis=1) - 80.0
+            db = np.maximum(db, piso[:, None, None, None])
+            out.append(db[:, 0] / 10 + 2)                        # mesma transformação do openWakeWord
+        return np.concatenate(out)
+
+    def melspec(self, x: np.ndarray) -> np.ndarray:
+        """x: (lote, 480 + 1280*n) -> (lote, 8*n, 32), pedaço por pedaço."""
+        b, L = x.shape
+        n = (L - 480) // 1280
+        idx = np.arange(n)[:, None] * 1280 + np.arange(1760)[None]
+        return self.mel_pedacos(x[:, idx].reshape(b * n, 1760)).reshape(b, n * 8, 32)
+
+    def embeddings(self, mel: np.ndarray, fins: np.ndarray) -> np.ndarray:
+        """mel: (lote, quadros, 32) -> (lote, len(fins), 96); cada embedding vê os 76 quadros até `fim`."""
+        b = mel.shape[0]
+        jan = np.stack([mel[:, f - 76: f] for f in fins], axis=1).reshape(-1, 76, 32, 1).astype(np.float32)
+        out = [self.emb.run(None, {"input_1": jan[i: i + 4096]})[0] for i in range(0, len(jan), 4096)]
+        return np.concatenate(out).reshape(b, len(fins), 96)
 
     def janelas(self, x: np.ndarray, lote=256) -> np.ndarray:
-        """x: (N, 32000) -> (N, 16, 96)"""
+        """x: (N, 32000) -> (N, 16, 96): os 16 embeddings que o classificador veria ao vivo
+        no fim desses 2 s (25 pedaços de 80 ms)."""
         out = []
         for i in range(0, len(x), lote):
-            out.append(self.embeddings(self.melspec(x[i: i + lote]))[:, -N_EMB:])
+            xb = np.pad(x[i: i + lote], ((0, 0), (480, 0)))
+            mel = self.melspec(xb)                                  # (b, 200, 32)
+            fins = mel.shape[1] - 8 * np.arange(N_EMB)[::-1]        # 80, 88, ..., 200
+            out.append(self.embeddings(mel, fins))
         return np.concatenate(out).astype(np.float16)
 
-    def fluxo(self, x: np.ndarray, bloco_s: int = 60) -> np.ndarray:
-        """Áudio longo -> um embedding a cada 80 ms, exatamente como a página faz ao vivo
-        (pedaços de 1280 amostras + 480 de contexto). Devolve (n, 96); o embedding i termina
-        na amostra (i+1)*1280 + offset."""
-        x = np.concatenate([np.zeros(480, np.float32), x])
+    def fluxo(self, x: np.ndarray, bloco_s: int = 60):
+        """Áudio longo -> um embedding a cada 80 ms, exatamente como a página faz ao vivo.
+        Devolve (emb (n, 96), número do pedaço de 80 ms em que cada um saiu, contando de 1)."""
+        x = np.concatenate([np.zeros(480, np.float32), x.astype(np.float32)])
         n_ch = (len(x) - 480) // 1280
+        idx = np.arange(n_ch)[:, None] * 1280 + np.arange(1760)[None]
         K = bloco_s * SR // 1280
-        mels = []
-        for c in range(0, n_ch, K):
-            k = min(K, n_ch - c)
-            pedaco = x[c * 1280: c * 1280 + k * 1280 + 480]
-            mels.append(self.melspec(pedaco[None])[0])
-        mel = np.concatenate(mels)                    # 8 quadros por pedaço de 80 ms
-        # na página: a cada pedaço novo, um embedding com os últimos 76 quadros
-        fins = np.arange(8, len(mel) + 1, 8)
-        fins = fins[fins >= 76]
-        jan = np.stack([mel[f - 76: f] for f in fins]).reshape(-1, 76, 32, 1).astype(np.float32)
-        emb = np.concatenate([self.emb.run(None, {"input_1": jan[i: i + 4096]})[0] for i in range(0, len(jan), 4096)])
-        return emb.reshape(-1, 96), fins // 8        # fins//8 = número do pedaço (80 ms) em que saiu
+        mel = np.concatenate([self.mel_pedacos(x[idx[c: c + K]]).reshape(-1, 32) for c in range(0, n_ch, K)])
+        fins = np.arange(80, len(mel) + 1, 8)
+        emb = np.concatenate([self.embeddings(mel[None], fins[i: i + 4096])[0] for i in range(0, len(fins), 4096)])
+        return emb, fins // 8
 
 
 def colocar(fala: np.ndarray, fim_s: float, fundo: np.ndarray | None = None, depois: np.ndarray | None = None):
@@ -518,6 +535,11 @@ def montar_janelas(vozes: dict, aum: Aumento, rng: np.random.Generator, copias_p
 def gerar_features(args):
     feats = Features(args.threads)
     for split, (cp, cn) in {"treino": (args.copias_pos, args.copias_neg), "val": (2, 1), "teste": (2, 1)}.items():
+        extra = {"treino": "fluxo_neg_treino.npz", "val": "fluxo_neg_val.npz", "teste": "fluxo_pos_teste.npz"}[split]
+        pronto = (DADOS / f"feat_{split}.npz").exists() and (DADOS / extra).exists()
+        if pronto and not args.refazer:
+            log(f"{split}: já calculado (use --refazer para calcular de novo)")
+            continue
         with open(DADOS / f"vozes_{split}.pkl", "rb") as fh:
             vozes = pickle.load(fh)
         rng = np.random.default_rng(args.seed + {"treino": 0, "val": 1, "teste": 2}[split])
@@ -525,14 +547,25 @@ def gerar_features(args):
         aum = Aumento(rng, ruidos, n_rirs=150 if split == "treino" else 40)
         if split == "treino" and args.gravacoes:
             juntar_gravacoes(vozes, args.gravacoes, rng)
-        log(f"{split}: montando janelas e calculando embeddings…")
-        E, y = montar_janelas(vozes, aum, rng, cp, cn, feats)
-        log(f"{split}: {len(E)} janelas ({int(y.sum())} com Kora)")
-        np.savez_compressed(DADOS / f"feat_{split}.npz", X=E, y=y)
+        if (DADOS / f"feat_{split}.npz").exists() and not args.refazer:
+            # o rng segue o mesmo caminho só se as janelas forem montadas de novo; os fluxos usam vozes diferentes
+            log(f"{split}: janelas já calculadas")
+        else:
+            log(f"{split}: montando janelas e calculando embeddings…")
+            E, y = montar_janelas(vozes, aum, rng, cp, cn, feats)
+            log(f"{split}: {len(E)} janelas ({int(y.sum())} com Kora)")
+            np.savez_compressed(DADOS / f"feat_{split}.npz", X=E, y=y)
+            del E, y
         if split == "teste":
             # fluxos longos para medir falsos disparos por hora e acerto ao vivo
             fluxos_de_teste(vozes, aum, rng, feats)
-        log(f"{split}: ok {E.shape}")
+        elif not (DADOS / extra).exists() or args.refazer:
+            horas = args.horas_neg if split == "treino" else 0.5
+            log(f"{split}: {horas} h de fala sem Kora (negativos tirados de 80 em 80 ms)…")
+            e, ch, h = fluxo_negativo(vozes, aum, rng, feats, horas)
+            np.savez_compressed(DADOS / extra, E=e, ch=ch, horas=h)
+        log(f"{split}: ok")
+        del vozes, aum, ruidos
 
 
 def juntar_gravacoes(vozes, pasta, rng):
@@ -552,21 +585,39 @@ def juntar_gravacoes(vozes, pasta, rng):
     log(f"gravações: {n_pos} 'Kora' e {n_neg} outras falas")
 
 
+def fluxo_negativo(vozes, aum, rng, feats, horas: float, pedaco_h: float = 0.25):
+    """Horas de fala comum, palavras parecidas, comandos e ruído, sem nenhum "Kora", com pausas no meio.
+    Devolve os embeddings a cada 80 ms (como ao vivo). Serve para treinar (muitos negativos de uma vez)
+    e para medir falsos disparos por hora. Feito em pedaços de 15 min para caber na memória."""
+    falas = vozes["fra"] + vozes["par"] + vozes.get("cmd", [])
+    es, chs, total_s, base = [], [], 0.0, 0
+    while total_s < 3600 * horas - 1:
+        alvo = min(pedaco_h * 3600, 3600 * horas - total_s)
+        partes, n = [], 0
+        while n < SR * alvo:
+            f = falas[rng.integers(len(falas))]
+            f = normalizar(aum.sala(aum.falante(f)) if rng.random() < 0.5 else f)
+            partes.append(f)
+            partes.append(np.zeros(int(rng.uniform(0.1, 1.5) * SR), np.float32))
+            n += len(f) + len(partes[-1])
+        neg = np.concatenate(partes)
+        del partes
+        neg = np.concatenate([aum.nivel(aum.misturar(aum.mic(neg[i: i + SR * 30]))) for i in range(0, len(neg), SR * 30)])
+        e, ch = feats.fluxo(neg)
+        es.append(e.astype(np.float16))
+        chs.append(ch + base)
+        base += (len(neg) // 1280) + 1000          # um vão entre os pedaços (os índices não se misturam)
+        total_s += len(neg) / SR
+        del neg
+    return np.concatenate(es), np.concatenate(chs), total_s / 3600
+
+
 def fluxos_de_teste(vozes, aum, rng, feats):
     """Fluxo 1: muita fala comum + parecidas, sem nenhum "Kora" (falsos disparos por hora).
     Fluxo 2: "Kora" no meio de pausas, conversa e ruído (acerto ao vivo, com hora de cada Kora)."""
     falas = vozes["fra"] + vozes["par"]
-    partes = []
-    total = 0
-    while total < SR * 60 * 60 * 1.0:   # 1 hora de fala/ruído sem "Kora"
-        f = normalizar(aum.sala(aum.falante(falas[rng.integers(len(falas))]) if rng.random() < 0.5 else falas[rng.integers(len(falas))]))
-        partes.append(f)
-        partes.append(np.zeros(int(rng.uniform(0.1, 1.5) * SR), np.float32))
-        total += len(f) + len(partes[-1])
-    neg = np.concatenate(partes)
-    neg = np.concatenate([aum.nivel(aum.misturar(aum.mic(neg[i: i + SR * 30]))) for i in range(0, len(neg), SR * 30)])
-    e, ch = feats.fluxo(neg)
-    np.savez_compressed(DADOS / "fluxo_neg_teste.npz", E=e.astype(np.float16), ch=ch, horas=len(neg) / SR / 3600)
+    e, ch, horas = fluxo_negativo(vozes, aum, rng, feats, 1.0)   # 1 hora sem "Kora"
+    np.savez_compressed(DADOS / "fluxo_neg_teste.npz", E=e, ch=ch, horas=horas)
 
     partes, marcas, pos = [], [], 0
     cmds = vozes["cmd"]
@@ -676,13 +727,25 @@ def treinar(args):
     va = np.load(DADOS / "feat_val.npz")
     Xt, yt = tr["X"].reshape(len(tr["X"]), -1).astype(np.float32), tr["y"].astype(np.float32)
     Xv, yv = va["X"].reshape(len(va["X"]), -1).astype(np.float32), va["y"].astype(np.float32)
+    def janelas_do_fluxo(E, passo):
+        E = E.astype(np.float32)
+        J = np.lib.stride_tricks.sliding_window_view(E, (N_EMB, 96))[::passo, 0]
+        return J.reshape(len(J), -1)
+
+    if (DADOS / "fluxo_neg_treino.npz").exists():
+        Xn = janelas_do_fluxo(np.load(DADOS / "fluxo_neg_treino.npz")["E"], 2)
+        Xt = np.concatenate([Xt, Xn])
+        yt = np.concatenate([yt, np.zeros(len(Xn), np.float32)])
+        del Xn
+    vneg = np.load(DADOS / "fluxo_neg_val.npz") if (DADOS / "fluxo_neg_val.npz").exists() else None
+    Xvs = janelas_do_fluxo(vneg["E"], 1) if vneg is not None else None
     log(f"treino {len(Xt)} ({int(yt.sum())} Kora) · val {len(Xv)} ({int(yv.sum())} Kora)")
     rng = np.random.default_rng(args.seed)
     net = MLP(rng)
     net.mu, net.sd = Xt.mean(0), Xt.std(0) + 1e-3
     peso_neg = args.peso_neg * yt.sum() / max(1, (1 - yt).sum())
     w = np.where(yt == 1, 1.0, peso_neg).astype(np.float32)
-    melhor, melhor_p, sem_melhora = -1, None, 0
+    melhor, melhor_p, sem_melhora = -np.inf, None, 0
     for ep in range(args.epocas):
         lr = args.lr * (0.5 * (1 + np.cos(np.pi * ep / args.epocas)))
         ordem = rng.permutation(len(Xt))
@@ -691,14 +754,19 @@ def treinar(args):
             b = ordem[i: i + args.lote]
             perdas.append(net.passo(Xt[b], yt[b], w[b], lr, args.dropout, rng))
         # hard negatives: depois de umas épocas, negativas que o modelo erra pesam mais
-        if ep >= 3:
+        if ep >= 3 and not args.sem_dificeis:
             pt = net.prever(Xt)
             w = np.where(yt == 1, 1.0, peso_neg * (1 + 4 * (pt > 0.3))).astype(np.float32)
         pv = net.prever(Xv)
         rec = (pv[yv == 1] >= 0.5).mean()
         fa = (pv[yv == 0] >= 0.5).mean()
-        nota = rec - 10 * fa
-        log(f"época {ep + 1:2d} perda {np.mean(perdas):.4f} · val: acerto {rec:.3f} falso {fa:.4f}")
+        if Xvs is not None:   # falsos disparos por hora num fluxo contínuo sem "Kora" (vozes de validação)
+            fph = len(detectar(net.prever(Xvs), 0.5, 1)) / float(vneg["horas"])
+            nota = rec - fph / 100
+        else:
+            fph = float("nan")
+            nota = rec - 10 * fa
+        log(f"época {ep + 1:2d} perda {np.mean(perdas):.4f} · val: acerto {rec:.3f} falso {fa:.4f} · {fph:.0f} falsos/h")
         if nota > melhor:
             melhor, melhor_p, sem_melhora = nota, {k: v.copy() for k, v in net.p.items()}, 0
         else:
@@ -782,7 +850,8 @@ def notas(args):
     out = {}
     for wav in args.wavs or []:
         x = ler_wav(wav)
-        e, ch = f.fluxo(np.concatenate([x, np.zeros(SR // 2, np.float32)]))
+        # 1 s de silêncio antes: ao vivo o modelo já está rodando quando a pessoa fala
+        e, ch = f.fluxo(np.concatenate([np.zeros(SR, np.float32), x, np.zeros(SR // 2, np.float32)]))
         jan = np.lib.stride_tricks.sliding_window_view(e.astype(np.float32), (N_EMB, 96))[:, 0]
         sc = s.run(None, {"input": jan})[0][:, 0]
         out[Path(wav).name] = {"primeiro_pedaco": int(ch[N_EMB - 1]), "notas": [round(float(v), 5) for v in sc]}
@@ -810,7 +879,10 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--dropout", type=float, default=0.3)
     ap.add_argument("--peso-neg", type=float, default=3.0, help="quanto um falso disparo pesa mais que perder um Kora")
+    ap.add_argument("--sem-dificeis", action="store_true", help="não reforça as negativas que o modelo erra (decora menos as vozes do treino)")
     ap.add_argument("--threads", type=int, default=0)
+    ap.add_argument("--refazer", action="store_true", help="calcula de novo as features que já existem")
+    ap.add_argument("--horas-neg", type=float, default=4.0, help="horas de fala sem Kora para negativos de treino")
     ap.add_argument("--saida", default=str(AQUI.parent / "static" / "device" / "models" / "kora.onnx"))
     ap.add_argument("--wavs", nargs="*", help="arquivos extras para testar (ex.: tests/fixtures/*.wav)")
     args = ap.parse_args()

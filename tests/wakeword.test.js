@@ -32,7 +32,7 @@ function readWav(file) {
   const hits = [lv.threshold + 0.01, lv.threshold + 0.01, lv.threshold + 0.01].map((s) => fake.check(s, "media"));
   check(hits.indexOf(true) === lv.consecutive - 1, "dispara depois de N pedaços seguidos acima do limiar", JSON.stringify(hits));
   fake.run = 0;
-  check(!fake.check(0.99, "media", 1.0), "limiar mais alto enquanto a Kora fala");
+  check(!fake.check(lv.threshold + 0.1, "media", 0.2), "limiar mais alto enquanto a Kora fala");
 
   let ort = null;
   for (const m of ["onnxruntime-node"]) { try { ort = require(m); break; } catch {} }
@@ -46,9 +46,9 @@ function readWav(file) {
     for (const [file, r] of Object.entries(want)) {
       wm.reset();
       const pcm = readWav(path.join(__dirname, "fixtures", file));
-      const tail = new Float32Array(8000);
-      const all = new Float32Array(pcm.length + tail.length);
-      all.set(pcm); all.set(tail, pcm.length);
+      // 1 s de silêncio antes e 0,5 s depois, igual ao Python (kora_ww.py notas)
+      const all = new Float32Array(16000 + pcm.length + 8000);
+      all.set(pcm, 16000);
       const got = [];
       // pedaços de 512 amostras, como o microfone entrega
       for (let i = 0; i + 512 <= all.length; i += 512) got.push(...(await wm.push(all.subarray(i, i + 512))));
