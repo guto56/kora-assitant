@@ -1,0 +1,116 @@
+/* Wake word "Kora" da caixinha: modelo treinado (openWakeWord), rodando no navegador.
+ *
+ * É o mesmo cálculo do treino (wakeword/kora_ww.py), passo a passo:
+ *   a cada 80 ms (1280 amostras a 16 kHz, mais 480 de contexto)
+ *     -> melspectrogram.onnx: 8 quadros de 32 bandas   (mel / 10 + 2, como o openWakeWord)
+ *     -> embedding_model.onnx com os últimos 76 quadros: 96 números
+ *     -> kora.onnx com os últimos 16 embeddings (~2 s): chance de ter sido "Kora", 0..1
+ * Nada disso precisa de internet nem do reconhecimento do Chrome. No aparelho, a mesma
+ * ideia roda no chip (com um modelo menor, tipo microWakeWord, treinado com os mesmos dados).
+ *
+ * Funciona no navegador (window.KoraWakeModel) e no Node (require) para os testes.
+ */
+(function (root) {
+  "use strict";
+
+  const SR = 16000;
+  const CHUNK = 1280;     // 80 ms
+  const CONTEXT = 480;    // amostras anteriores coladas na frente de cada pedaço
+  const MEL_WIN = 76;     // quadros de mel por embedding
+  const N_EMB = 16;       // embeddings que o classificador vê
+
+  /* Limiar por sensibilidade e quantos pedaços de 80 ms seguidos precisam passar dele.
+     Vem da avaliação do treino (static/device/models/kora.avaliacao.json), em vozes
+     sintéticas que o modelo nunca ouviu e 1 h de fala sem "Kora" cheia de palavras parecidas:
+       baixa  0.9 x1: pega 28% dos "Kora", ~4 falsos por hora
+       média  0.7 x1: pega 50%, ~36 falsos por hora
+       alta   0.5 x1: pega 64%, ~90 falsos por hora
+     Os falsos disparos são barrados pela checagem na nuvem (a transcrição tem que começar
+     com "Kora"), mas cada um gasta uma transcrição. Treine com as suas gravações para melhorar. */
+  const SENSITIVITY = {
+    baixa: { threshold: 0.9, consecutive: 1 },
+    media: { threshold: 0.7, consecutive: 1 },
+    alta: { threshold: 0.5, consecutive: 1 },
+  };
+
+  class WakeModel {
+    /* ort: onnxruntime (web ou node). base: pasta dos modelos (URL no navegador, caminho no Node). */
+    static async create(ort, base, options = {}) {
+      const load = (name) => ort.InferenceSession.create(base + name, options);
+      const [mel, emb, cls] = await Promise.all([load("melspectrogram.onnx"), load("embedding_model.onnx"), load("kora.onnx")]);
+      return new WakeModel(ort, mel, emb, cls);
+    }
+    constructor(ort, mel, emb, cls) {
+      this.ort = ort;
+      this.sMel = mel; this.sEmb = emb; this.sCls = cls;
+      this.name = "modelo “Kora” (openWakeWord)";
+      this.reset();
+    }
+    reset() {
+      this.pending = new Float32Array(0);   // amostras esperando completar 1280
+      this.prev = new Float32Array(CONTEXT);
+      this.mel = [];                        // últimos quadros de mel (Float32Array(32) cada)
+      this.emb = [];                        // últimos embeddings (Float32Array(96) cada)
+      this.score = 0;
+      this.run = 0;                         // pedaços seguidos acima do limiar
+    }
+
+    /* frame: Float32Array em -1..1 a 16 kHz, de qualquer tamanho. Devolve as notas
+       calculadas (uma a cada 80 ms completos; pode ser nenhuma). */
+    async push(frame) {
+      const all = new Float32Array(this.pending.length + frame.length);
+      all.set(this.pending, 0);
+      all.set(frame, this.pending.length);
+      const scores = [];
+      let off = 0;
+      for (; off + CHUNK <= all.length; off += CHUNK) {
+        scores.push(await this.step(all.subarray(off, off + CHUNK)));
+      }
+      this.pending = all.slice(off);
+      return scores;
+    }
+
+    async step(chunk) {
+      const ort = this.ort;
+      const x = new Float32Array(CONTEXT + CHUNK);
+      x.set(this.prev, 0);
+      x.set(chunk, CONTEXT);
+      this.prev = chunk.slice(CHUNK - CONTEXT);
+      for (let i = 0; i < x.length; i++) x[i] *= 32767;   // o openWakeWord trabalha na escala do int16
+      const m = await this.sMel.run({ input: new ort.Tensor("float32", x, [1, x.length]) });
+      const mel = m[this.sMel.outputNames[0]].data;      // [1, 1, 8, 32]
+      for (let f = 0; f + 32 <= mel.length; f += 32) {
+        const q = new Float32Array(32);
+        for (let b = 0; b < 32; b++) q[b] = mel[f + b] / 10 + 2;
+        this.mel.push(q);
+      }
+      if (this.mel.length > MEL_WIN) this.mel.splice(0, this.mel.length - MEL_WIN);
+      if (this.mel.length < MEL_WIN) return (this.score = 0);
+
+      const win = new Float32Array(MEL_WIN * 32);
+      this.mel.forEach((q, i) => win.set(q, i * 32));
+      const e = await this.sEmb.run({ input_1: new ort.Tensor("float32", win, [1, MEL_WIN, 32, 1]) });
+      this.emb.push(Float32Array.from(e[this.sEmb.outputNames[0]].data));
+      if (this.emb.length > N_EMB) this.emb.shift();
+      if (this.emb.length < N_EMB) return (this.score = 0);
+
+      const feats = new Float32Array(N_EMB * 96);
+      this.emb.forEach((v, i) => feats.set(v, i * 96));
+      const c = await this.sCls.run({ input: new ort.Tensor("float32", feats, [1, N_EMB, 96]) });
+      this.score = c[this.sCls.outputNames[0]].data[0];
+      return this.score;
+    }
+
+    /* Decide se acordou com a nota mais recente. extra: soma no limiar (ex.: enquanto a Kora fala). */
+    check(score, sensitivity = "media", extra = 0) {
+      const lv = SENSITIVITY[sensitivity] || SENSITIVITY.media;
+      this.run = score >= Math.min(0.98, lv.threshold + extra) ? this.run + 1 : 0;
+      if (this.run >= lv.consecutive) { this.run = 0; return true; }
+      return false;
+    }
+  }
+
+  const api = { WakeModel, SENSITIVITY, SR, CHUNK };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.KoraWakeModel = api;
+})(typeof window !== "undefined" ? window : globalThis);

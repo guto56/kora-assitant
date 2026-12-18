@@ -139,6 +139,9 @@
         <label>Transcrição
           <select id="sttSel"><option value="auto">na nuvem (áudio)</option><option value="navegador">texto do Chrome</option></select>
         </label>
+        <label>Wake word
+          <select id="engineSel"><option value="modelo">modelo “Kora” (igual à caixinha)</option><option value="chrome">reconhecimento do Chrome (reserva)</option></select>
+        </label>
         <label>Sensibilidade do “Kora”
           <select id="sensSel"><option value="baixa">baixa</option><option value="media">média</option><option value="alta">alta</option></select>
         </label>
@@ -165,6 +168,7 @@
 <!-- VAD Silero roda com o onnxruntime-web; se o CDN falhar, a caixinha usa o VAD de energia -->
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.wasm.min.js"></script>
 <script src="/static/wake.js"></script>
+<script src="/static/device/wakeword.js"></script>
 <script src="/static/device/vad.js"></script>
 <script src="/static/device/audio.js"></script>
 <script src="/static/device/firmware.js"></script>

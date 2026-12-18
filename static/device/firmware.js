@@ -6,14 +6,18 @@
  *   ->  toca a resposta assim que chega  ->  LED, bipes, botões.
  * O que fica na nuvem (o servidor FastAPI): transcrição, OpenRouter, voz (ElevenLabs/Cartesia).
  *
- * Wake word: por enquanto quem detecta "Kora" é o reconhecimento de voz do Chrome
- * (static/wake.js). No aparelho seria um modelo pequeno de wake word no chip.
+ * Wake word: um modelo treinado só para "Kora" (static/device/wakeword.js, openWakeWord),
+ * rodando aqui mesmo, quadro a quadro, como no chip. Quando ele dispara, o áudio vai para a
+ * nuvem e a transcrição confirma que começou com "Kora" antes de responder (como a Alexa faz).
+ * O reconhecimento do Chrome (static/wake.js) fica só de reserva, nos Ajustes ou se o modelo
+ * não carregar.
  */
 (function () {
   "use strict";
 
   const { Mic, Speaker, encodeWav, bytesToB64, b64ToBytes, earcon } = window.KoraAudio;
   const { SileroVAD, EnergyVAD, Segmenter, FRAME_MS } = window.KoraVAD;
+  const { WakeModel } = window.KoraWakeModel;
   const $ = (id) => document.getElementById(id);
 
   const ARM_MS = 6000;          // "Kora" sozinho: espera o comando por 6 s
@@ -21,11 +25,13 @@
   const MAX_CAPTURE_MS = 28000; // a nuvem aceita até 30 s
   const ONLY_WAKE_MS = 1300;    // fala curta sem nada depois de "Kora" = só chamou
   const ORT_DIST = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+  const WAKE_COOLDOWN_MS = 2000; // depois de acordar, o modelo fica surdo por 2 s
+  const WAKE_NEEDS_SPEECH = Math.round(1500 / 32);   // só vale se o VAD ouviu voz nos últimos 1,5 s
 
   /* ---------------------------------------------------------------- config salva */
   const SETTINGS_KEY = "kora.caixinha";
   const settings = Object.assign(
-    { volume: 0.8, stt: "auto", sensitivity: "media", endSilence: "700", wakeSound: "on", followUp: "question" },
+    { volume: 0.8, stt: "auto", sensitivity: "media", endSilence: "700", wakeSound: "on", followUp: "question", wakeEngine: "modelo" },
     JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")
   );
   const save = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -43,6 +49,9 @@
     turn: null,              // pedido em andamento
     lastReply: "",
     queue: [], busy: false,  // quadros esperando o VAD
+    wake: null,              // modelo da wake word (null = usa o Chrome)
+    wakeQueue: [], wakeBusy: false, wakeQuietUntil: 0, lastSpeech: -1e9,
+    wakeAudio: null,         // o "Kora" dito sozinho, para mandar junto com o comando
   };
 
   /* ---------------------------------------------------------------- tela */
@@ -136,14 +145,18 @@
     S.lastError = "";
     S.seg = new Segmenter({ endSilenceMs: +settings.endSilence });
     S.vad = await loadVad();
-    S.mic.onFrame = (data, i) => { S.queue.push([data, i]); pumpVad(); };
+    S.wake = settings.wakeEngine === "modelo" ? await loadWakeModel() : null;
+    S.mic.onFrame = (data, i) => {
+      S.queue.push([data, i]); pumpVad();
+      if (S.wake) { S.wakeQueue.push([data, i]); pumpWake(); }
+    };
     if (!S.wantOn) { release(); render(); return; }   // desligaram enquanto ligava
     S.on = true;
     $("power").textContent = "Desligar";
     panel();
     Ear.start();
     beep(660, 90); setTimeout(() => beep(990, 110), 110);
-    log(`Caixinha ligada. VAD: ${S.vad.name}. Eco do navegador: ${S.mic.echoCancellation === false ? "desligado" : "ligado"}.`);
+    log(`Caixinha ligada. VAD: ${S.vad.name}. Wake word: ${S.wake ? S.wake.name : "reconhecimento do Chrome"}. Eco do navegador: ${S.mic.echoCancellation === false ? "desligado" : "ligado"}.`);
     if (S.soundLocked) log("O Chrome segurou o som até o primeiro toque na página (no modo caixinha isso não acontece).");
     render();
   }
@@ -154,7 +167,7 @@
     if (S.mic && S.mic.stream) S.mic.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
     if (S.ctx) { S.ctx.onstatechange = null; S.ctx.close().catch(() => {}); }
     Object.assign(S, { on: false, ctx: null, mic: null, speaker: null, capture: null, armedUntil: 0, followUpUntil: 0,
-                       queue: [], soundLocked: false });
+                       queue: [], soundLocked: false, wake: null, wakeQueue: [], wakeAudio: null });
   }
 
   function powerOff() {
@@ -209,6 +222,55 @@
     }
   }
 
+  async function loadWakeModel() {
+    try {
+      if (!window.ort) throw new Error("onnxruntime-web não carregou");
+      ort.env.wasm.wasmPaths = ORT_DIST;
+      return await WakeModel.create(ort, "/static/device/models/", { executionProviders: ["wasm"] });
+    } catch (e) {
+      log("Modelo da wake word indisponível (" + e.message + "): usando o reconhecimento do Chrome.");
+      return null;
+    }
+  }
+
+  /* ---------------------------------------------------------------- wake word (modelo), a cada 80 ms */
+  async function pumpWake() {
+    if (S.wakeBusy) return;
+    S.wakeBusy = true;
+    try {
+      while (S.wakeQueue.length && S.wake) {
+        if (S.wakeQueue.length > 40) {           // atrasou demais: recomeça do agora
+          S.wakeQueue.splice(0, S.wakeQueue.length - 4);
+          S.wake.reset();
+        }
+        const [frame, i] = S.wakeQueue.shift();
+        const scores = await S.wake.push(S.muted ? new Float32Array(frame.length) : frame);
+        for (const sc of scores) onWakeScore(sc, i);
+      }
+    } catch (e) {
+      log("Erro no modelo da wake word: " + e.message + ". Trocando para o reconhecimento do Chrome.");
+      S.wake = null;
+      Ear.start();
+      panel();
+    } finally {
+      S.wakeBusy = false;
+    }
+  }
+
+  function onWakeScore(score, i) {
+    const bar = $("wakeBar");
+    if (bar) bar.style.width = Math.round(score * 100) + "%";
+    if (S.muted || !S.on) return;
+    // enquanto a própria Kora fala, o "Kora" dela não pode acordá-la: exige mais certeza
+    const extra = S.speaker && S.speaker.speaking ? 0.2 : 0;
+    if (!S.wake.check(score, settings.sensitivity, extra)) return;
+    if (Date.now() < S.wakeQuietUntil) return;
+    if (i - S.lastSpeech > WAKE_NEEDS_SPEECH) return;     // nenhuma voz: foi ruído
+    if (S.capture && S.capture.verify) return;            // já está gravando um pedido com "Kora"
+    S.wakeQuietUntil = Date.now() + WAKE_COOLDOWN_MS;
+    onWake("m" + i, "", `modelo, ${Math.round(score * 100)}%`);
+  }
+
   /* ---------------------------------------------------------------- VAD, quadro a quadro */
   async function pumpVad() {
     if (S.busy) return;
@@ -218,6 +280,7 @@
         if (S.queue.length > 60) S.queue.splice(0, S.queue.length - 60);   // atrasou demais: pula
         const [frame, i] = S.queue.shift();
         const p = S.muted ? 0 : await S.vad.prob(frame);
+        if (p >= 0.5) S.lastSpeech = i;
         meter(p);
         const ev = S.seg.push(p, i);
         if (ev && ev.type === "start") onSpeechStart(ev);
@@ -248,8 +311,10 @@
     const open = now < S.armedUntil || (now < S.followUpUntil && !S.speaker.speaking);
     if (open) {
       // já chamaram a Kora (ou ela perguntou algo): esta fala é o comando
-      S.armedUntil = 0; S.followUpUntil = 0;
+      const wakeAudio = now < S.armedUntil ? S.wakeAudio : null;
+      S.armedUntil = 0; S.followUpUntil = 0; S.wakeAudio = null;
       startCapture(ev.start, "", true);
+      if (wakeAudio) Object.assign(S.capture, { wakeAudio, verify: true });
     }
     render();
   }
@@ -259,9 +324,10 @@
     if (S.capture) {
       const c = S.capture;
       if (!c.noWake && !norm(c.hint) && ev.ms < ONLY_WAKE_MS) {
-        // disse só "Kora": espera o comando (como a Alexa com o anel aceso)
+        // disse só "Kora": espera o comando (como a Alexa com o anel aceso). Guarda o "Kora"
+        // para ir junto com o comando: assim a nuvem ainda confere que alguém chamou a Kora.
         S.capture = null;
-        arm();
+        arm(c.verify ? captureFrames(c.from, ev.end) : null);
         return;
       }
       finish(ev);
@@ -274,6 +340,8 @@
     rec: null, running: false, failures: 0, timer: null, session: 0, startedAt: 0,
     start() {
       if (!SRClass || !S.on || S.muted || this.running) return;
+      // com o modelo, o Chrome só serve para o texto do comando quando não há transcrição na nuvem
+      if (S.wake && sttMode() !== "navegador") return;
       clearTimeout(this.timer);
       const r = new SRClass();
       r.lang = "pt-BR"; r.continuous = true; r.interimResults = true;
@@ -319,6 +387,14 @@
       const key = session + ":" + k;
       $("live").textContent = text;
       const c = S.capture;
+      if (S.wake) {
+        // quem acorda é o modelo; o Chrome só fornece o texto do comando
+        if (c && c.t <= Date.now() + 200 && !looksLikeEcho(text)) {
+          const w = KoraWake.detect(text, { sensitivity: "alta" });
+          c.hint = w.wake ? w.cmd || c.hint : text;
+        }
+        continue;
+      }
       if (c && c.wakeKey === key) { c.hint = KoraWake.detect(text, { sensitivity: "alta" }).cmd || c.hint; continue; }
       if (c && c.noWake && c.t <= Date.now()) {
         if (!looksLikeEcho(text)) c.hint = text;
@@ -351,7 +427,7 @@
     } else if (recent) {
       // o reconhecimento chegou depois do VAD: a fala já terminou
       if (norm(cmd)) { startCapture(S.lastSeg.start, cmd, false, key); finish(S.lastSeg); }
-      else arm();
+      else arm(String(key).startsWith("m") ? captureFrames(S.lastSeg.start, S.lastSeg.end) : null);
     } else {
       // reconheceu sem o VAD ter visto fala (voz muito baixa): grava os últimos 3 s
       startCapture(Math.max(0, S.mic.index - Math.round(3000 / FRAME_MS)), cmd, false, key);
@@ -361,19 +437,26 @@
   }
 
   function startCapture(from, hint, noWake, wakeKey = null) {
-    S.capture = { from, hint, noWake, wakeKey, t: Date.now() };
+    // verify: o áudio começa com "Kora" e a nuvem confere isso antes de responder
+    S.capture = { from, hint, noWake, wakeKey, t: Date.now(), verify: !!(wakeKey && String(wakeKey).startsWith("m")) };
     S.speaker.duck(true);
     render();
   }
 
-  function arm() {
+  function captureFrames(from, to) {
+    return S.mic.ring.filter((f) => f.i >= from && f.i <= to).map((f) => f.data);
+  }
+
+  function arm(wakeAudio = null) {
     const until = Date.now() + ARM_MS;
     S.armedUntil = until;
+    S.wakeAudio = wakeAudio;
     S.speaker.duck(true);
     render();
     setTimeout(() => {
       if (S.armedUntil !== until) return;
       S.armedUntil = 0;
+      S.wakeAudio = null;
       beep(440, 120);                                    // tom baixo: parei de ouvir
       if (!S.turn) S.speaker.duck(false);
       render();
@@ -405,7 +488,12 @@
     S.capture = null;
     const tEnd = performance.now();
     const pad = Math.round(200 / FRAME_MS);
-    const frames = S.mic.ring.filter((f) => f.i >= c.from && f.i <= seg.end + pad).map((f) => f.data);
+    let frames = S.mic.ring.filter((f) => f.i >= c.from && f.i <= seg.end + pad).map((f) => f.data);
+    if (c.wakeAudio) {
+      // "Kora" … (pausa) … "que horas são": junta os dois com 0,25 s de silêncio no meio
+      const gap = Array.from({ length: Math.round(250 / FRAME_MS) }, () => new Float32Array(frames[0] ? frames[0].length : 512));
+      frames = [...c.wakeAudio, ...gap, ...frames];
+    }
     render();
 
     if (localIntent(c.hint)) { S.speaker.duck(false); render(); return; }
@@ -420,7 +508,7 @@
     if (frames.length < 4) { log("Fala curta demais."); S.speaker.duck(false); render(); return; }
     const wav = encodeWav(frames);
     log(`Áudio: ${(frames.length * FRAME_MS / 1000).toFixed(1)} s, ${Math.round(wav.length / 1024)} KB.`);
-    return send({ audio: bytesToB64(wav), hint: c.hint }, "/api/kora/voz", c.hint || "(áudio)", tEnd);
+    return send({ audio: bytesToB64(wav), hint: c.hint, wake_check: !!c.verify }, "/api/kora/voz", c.hint || "(áudio)", tEnd);
   }
 
   function interrupt() {
@@ -482,6 +570,12 @@
           } else if (ev.t === "say") {
             if (ev.why) log("Voz da nuvem falhou (" + ev.why + "): usando a voz do navegador.");
             S.speaker.speakBrowser(ev.d);
+          } else if (ev.t === "nowake") {
+            // a nuvem não ouviu "Kora" no começo: foi um falso disparo, fica quieta
+            turn.nowake = true;
+            $("heard").textContent = "(ignorado)";
+            log(`Falso disparo: a nuvem ouviu “${ev.d || "nada"}”, sem “Kora” no começo. Ignorei.`);
+            beep(440, 80);
           } else if (ev.t === "meta") {
             log(`rota: ${ev.route}${ev.tools && ev.tools.length ? " · tools: " + ev.tools.join(", ") : ""}`);
           } else if (ev.t === "tool") {
@@ -494,7 +588,7 @@
         }
       }
       if (S.turn === turn) S.speaker.end();
-      if (done && S.turn === turn) {
+      if (done && S.turn === turn && !turn.nowake) {
         S.lastReply = done.reply;
         History.add(turn.user, done.reply);
         turn.ms = done.ms || {};
@@ -561,7 +655,7 @@
     if (!S.on) return;
     S.muted = !S.muted;
     S.mic.setEnabled(!S.muted);
-    if (S.muted) { Ear.stop(); S.capture = null; S.armedUntil = 0; S.seg.reset(); }
+    if (S.muted) { Ear.stop(); S.capture = null; S.armedUntil = 0; S.wakeAudio = null; S.seg.reset(); if (S.wake) S.wake.reset(); }
     else Ear.start();
     $("mute").classList.toggle("on", S.muted);
     render();
@@ -578,7 +672,9 @@
   function panel() {
     const h = S.health;
     const rows = [
-      ["Wake word", SRClass ? "“Kora” pelo reconhecimento do Chrome (provisório)" : "indisponível neste navegador: use o botão de ação"],
+      ["Wake word", S.wake ? `${S.wake.name}, confirmado pela nuvem`
+        : settings.wakeEngine === "modelo" && !S.on ? "modelo “Kora”: carrega ao ligar"
+        : SRClass ? "“Kora” pelo reconhecimento do Chrome (reserva)" : "indisponível neste navegador: use o botão de ação"],
       ["Detector de fala", S.vad ? S.vad.name : "carrega ao ligar"],
       ["Eco e ruído", S.mic ? (S.mic.echoCancellation === false ? "eco desligado neste navegador" : "cancelamento do navegador ligado") : "carrega ao ligar"],
       ["Comando enviado como", sttMode() === "servidor" ? "áudio WAV 16 kHz" : "texto do Chrome"],
@@ -602,6 +698,15 @@
     };
     bind("sttSel", "stt", panel);
     bind("sensSel", "sensitivity");
+    bind("engineSel", "wakeEngine", async () => {
+      if (!S.on) return panel();
+      Ear.stop();
+      S.wake = settings.wakeEngine === "modelo" ? await loadWakeModel() : null;
+      S.wakeQueue = [];
+      log(`Wake word: ${S.wake ? S.wake.name : "reconhecimento do Chrome"}.`);
+      Ear.start();
+      panel();
+    });
     bind("endSel", "endSilence", () => S.seg && S.seg.configure({ endSilenceMs: +settings.endSilence }));
     bind("soundSel", "wakeSound");
     bind("followSel", "followUp");

@@ -30,13 +30,14 @@ def check(provider: str) -> None:
 
     assert tts.PROVIDER == provider and stt.PROVIDER == provider, (tts.PROVIDER, stt.PROVIDER)
     seen: list[httpx.Request] = []
+    transcript = {"text": "Kora, que horas são?"}
 
     def fake(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         url = str(request.url)
         if "speech-to-text" in url or url.endswith("/stt"):
             assert b"fala.wav" in request.content
-            return httpx.Response(200, json={"text": "Kora, que horas são?"})
+            return httpx.Response(200, json=dict(transcript))
         if "text-to-speech" in url or "tts/bytes" in url:
             body = json.loads(request.content)
             pcm = "pcm" in request.url.params.get("output_format", "") or body.get("output_format", {}).get("container") == "raw"
@@ -76,6 +77,20 @@ def check(provider: str) -> None:
 
         r = await client.post("/api/kora/voz", json={"audio": base64.b64encode(b"x" * 300).decode()})
         assert r.status_code == 400
+
+        # segunda checagem do nome: com "Kora" na frente responde; sem, fica quieta
+        body["wake_check"] = True
+        r = await client.post("/api/kora/voz", json=body)
+        kinds = [json.loads(x)["t"] for x in r.text.splitlines() if x.strip()]
+        assert "nowake" not in kinds and "audio" in kinds, kinds
+        transcript["text"] = "a hora que a gente chegar lá"
+        n_tts = len([q for q in seen if "text-to-speech" in str(q.url) or "tts/bytes" in str(q.url)])
+        r = await client.post("/api/kora/voz", json=body)
+        events = [json.loads(x) for x in r.text.splitlines() if x.strip()]
+        kinds = [e["t"] for e in events]
+        assert "nowake" in kinds and "audio" not in kinds and "sent" not in kinds, kinds
+        assert events[-1]["t"] == "done" and events[-1]["reply"] == "", events[-1]
+        assert n_tts == len([q for q in seen if "text-to-speech" in str(q.url) or "tts/bytes" in str(q.url)])
 
     asyncio.run(run())
     print(f"{provider}: ok")

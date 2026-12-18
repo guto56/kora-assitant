@@ -1,0 +1,8 @@
+# Só para treinar o modelo da wake word (o site não precisa disto)
+numpy>=1.26
+scipy>=1.11
+soundfile>=0.12
+onnxruntime>=1.17
+onnx>=1.15
+pyroomacoustics>=0.7
+librosa>=0.10

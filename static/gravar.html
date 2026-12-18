@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kora · gravar vozes para o treino</title>
+<style>
+  :root { color-scheme: light dark; --bg:#0f1115; --fg:#e8e8ea; --mut:#9a9aa3; --ac:#6ea8ff; --ok:#5fd08a; --card:#1a1d24; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f6f6f8; --fg:#16161a; --mut:#5d5d66; --card:#fff; } }
+  body { margin:0; font:16px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width:640px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:22px; margin:0 0 6px; }
+  p { color:var(--mut); margin:6px 0 14px; }
+  .card { background:var(--card); border-radius:14px; padding:16px; margin:14px 0; }
+  label { display:block; font-weight:600; margin-bottom:6px; }
+  input { font:inherit; padding:10px 12px; border-radius:10px; border:1px solid #8884; width:100%; box-sizing:border-box; background:transparent; color:inherit; }
+  .say { font-size:28px; font-weight:700; text-align:center; margin:18px 0 8px; min-height:40px; }
+  .hint { text-align:center; color:var(--mut); min-height:22px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
+  button { font:inherit; font-weight:600; padding:12px 16px; border-radius:12px; border:0; background:var(--ac); color:#fff; cursor:pointer; flex:1; min-width:140px; }
+  button.sec { background:#8883; color:inherit; }
+  button:disabled { opacity:.45; cursor:default; }
+  .meter { height:8px; border-radius:8px; background:#8883; overflow:hidden; margin-top:12px; }
+  .meter i { display:block; height:100%; width:0; background:var(--ok); transition:width .05s; }
+  .count { display:flex; gap:16px; justify-content:center; color:var(--mut); margin-top:10px; }
+  .count b { color:var(--fg); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Gravar vozes para a Kora</h1>
+  <p>Cada pessoa da casa grava uns 50 “Kora” e umas 50 frases comuns. Fale do jeito normal, em lugares diferentes da casa,
+     perto e longe do computador, com TV ligada às vezes. Depois é só treinar de novo (o comando está no README da pasta wakeword).</p>
+
+  <div class="card">
+    <label for="pessoa">Quem está gravando?</label>
+    <input id="pessoa" placeholder="ex.: augusto, mae, pai" maxlength="32" autocomplete="off">
+  </div>
+
+  <div class="card">
+    <div class="say" id="say">—</div>
+    <div class="hint" id="hint">Escreva o nome e toque em um dos botões.</div>
+    <div class="meter"><i id="bar"></i></div>
+    <div class="row">
+      <button id="bKora">Gravar “Kora”</button>
+      <button id="bOutra" class="sec">Gravar outra frase</button>
+    </div>
+    <div class="count"><span>Kora: <b id="nKora">0</b></span><span>outras: <b id="nOutras">0</b></span></div>
+  </div>
+</main>
+<script src="/static/device/audio.js"></script>
+<script>
+(() => {
+  "use strict";
+  const { Mic, encodeWav, bytesToB64 } = window.KoraAudio;
+  const $ = (id) => document.getElementById(id);
+  // só o nome (com "ei"/"ok" às vezes): o treino usa o pedaço até o fim do "Kora"
+  const KORA = ["Kora", "Kora", "Kora", "Kora", "Kora!", "Kora?", "Ei Kora", "Ok Kora", "Kora (baixinho)", "Kora (de longe)"];
+  const OUTRAS = ["agora", "cara", "hora", "Laura", "Cláudia", "Dora", "Nora", "corda", "coral", "Aurora",
+    "que horas são agora?", "a gente vai sair agora", "cara, que calor hoje", "fecha a porta, por favor",
+    "você viu meu celular?", "ela chega em uma hora", "liga para a Laura", "o jogo começa agora",
+    "toca uma música", "amanhã eu acordo cedo", "cadê o controle da TV?", "vou fazer um café"];
+  const pick = (list) => list[Math.floor(Math.random() * list.length)];
+  let mic = null, busy = false;
+
+  $("pessoa").value = localStorage.getItem("kora.gravar.pessoa") || "";
+  const pessoa = () => $("pessoa").value.trim().toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
+
+  async function counts() {
+    const p = pessoa();
+    if (!p) return;
+    try {
+      const r = await (await fetch("/api/gravar?pessoa=" + encodeURIComponent(p))).json();
+      $("nKora").textContent = r.kora; $("nOutras").textContent = r.outras;
+    } catch {}
+  }
+
+  async function ensureMic() {
+    if (mic) return mic;
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    mic = new Mic(ctx, { preRollSeconds: 1 });
+    await mic.start();
+    setInterval(() => { $("bar").style.width = Math.min(100, mic.level * 400) + "%"; }, 50);
+    return mic;
+  }
+
+  async function record(tipo) {
+    if (busy) return;
+    const p = pessoa();
+    if (!p) { $("hint").textContent = "Escreva quem está gravando."; return; }
+    localStorage.setItem("kora.gravar.pessoa", $("pessoa").value.trim());
+    busy = true; $("bKora").disabled = $("bOutra").disabled = true;
+    try {
+      const m = await ensureMic();
+      const text = tipo === "kora" ? pick(KORA) : pick(OUTRAS);
+      const secs = tipo === "kora" ? 2 : 3.5;
+      $("say").textContent = text;
+      $("hint").textContent = "Prepare…";
+      await new Promise((r) => setTimeout(r, 700));
+      $("hint").textContent = "Fale agora";
+      const frames = [];
+      m.ctx.resume();
+      m.onFrame = (d) => frames.push(new Float32Array(d));
+      await new Promise((r) => setTimeout(r, secs * 1000));
+      m.onFrame = null;
+      $("hint").textContent = "Salvando…";
+      const wav = encodeWav(frames);
+      const r = await fetch("/api/gravar", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pessoa: p, tipo, audio: bytesToB64(wav) }) });
+      if (!r.ok) throw new Error(await r.text());
+      $("hint").textContent = "Gravado. Pode gravar a próxima.";
+      await counts();
+    } catch (e) {
+      $("hint").textContent = "Não deu: " + (e.message || e);
+    } finally {
+      busy = false; $("bKora").disabled = $("bOutra").disabled = false;
+    }
+  }
+
+  $("bKora").onclick = () => record("kora");
+  $("bOutra").onclick = () => record("outras");
+  $("pessoa").onchange = counts;
+  counts();
+})();
+</script>
+</body>
+</html>

@@ -60,6 +60,64 @@ def strip_wake(text: str) -> str:
     return " ".join(words).strip(" ,.:;-")
 
 
+# ---- segunda checagem do nome (igual ao static/wake.js, em Python)
+_WAKE_TARGET = "kora"
+_WAKE_MISHEARINGS = {"gora", "kola", "karol", "coura", "koura", "kore", "core", "korah", "cora"}
+_WAKE_COMMON = {"cara", "hora", "horas", "ora", "agora", "cola", "nora", "coro", "cura", "cor", "corda",
+                "gorda", "bora", "fora", "mora", "dora", "aurora", "coral", "corpo", "conta"}
+_WAKE_FILLERS = {"ei", "ey", "hey", "oi", "ok", "okay", "e", "ah", "o", "alo", "ola", "psiu", "opa"}
+
+
+def _phonetic(word: str) -> str:
+    s = re.sub(r"[^a-z]", "", norm(word))
+    s = re.sub(r"^h", "", s)
+    s = re.sub(r"qu(?=[aeiou])", "k", s).replace("q", "k")
+    s = re.sub(r"c(?=[aou])", "k", s).replace("ch", "x").replace("rr", "r")
+    s = re.sub(r"([a-z])\1+", r"\1", s)
+    s = re.sub(r"h$", "", s).replace("ou", "o")
+    return s
+
+
+def _edit_distance(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def wake_word_score(word: str) -> float:
+    """0..1: quanto uma palavra soa como "Kora"."""
+    n = norm(word)
+    if not n:
+        return 0.0
+    if n in _WAKE_COMMON:
+        return 0.35
+    p = _phonetic(n)
+    if p == _WAKE_TARGET:
+        return 1.0
+    if n in _WAKE_MISHEARINGS:
+        return 0.85
+    d = _edit_distance(p, _WAKE_TARGET)
+    if d == 1 and len(p) >= 3:
+        return 0.7
+    if d == 2 and len(p) >= 4:
+        return 0.4
+    return 0.0
+
+
+def wake_at_start(text: str, threshold: float = 0.7) -> bool:
+    """True quando a transcrição começa com "Kora" (pode ter "ei", "ok"… antes)."""
+    for w in text.strip().split()[:3]:
+        if wake_word_score(w) >= threshold:
+            return True
+        if norm(w) not in _WAKE_FILLERS:
+            return False
+    return False
+
+
 def tokens(text: str) -> list[str]:
     return [w for w in norm(text).split() if w not in STOPWORDS]
 

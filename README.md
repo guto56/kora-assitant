@@ -8,7 +8,9 @@ Assistente de voz tipo Alexa. Hoje roda no navegador, simulando a caixinha físi
 
 - microfone com cancelamento de eco, supressão de ruído e ganho automático
 - detector de fala (VAD): Silero VAD v6 em ONNX, com um VAD de energia de reserva
-- wake word "Kora": por enquanto o reconhecimento de voz do Chrome (`static/wake.js`)
+- wake word "Kora": modelo treinado para "Kora" (openWakeWord em ONNX, `static/device/wakeword.js`),
+  rodando no próprio navegador. O reconhecimento do Chrome (`static/wake.js`) só entra se o modelo
+  não carregar, ou se você escolher no painel. Como treinar e melhorar: `wakeword/README.md`
 - grava o comando com 4 s de memória, para não cortar o começo
 - anel de LED, bipes, botão de ação, volume e mudo
 - toca a resposta assim que o primeiro pedaço de áudio chega (PCM 24 kHz)
@@ -16,6 +18,8 @@ Assistente de voz tipo Alexa. Hoje roda no navegador, simulando a caixinha físi
 **Na nuvem** (o servidor FastAPI, `server.py` e `kora/`):
 
 - transcrição do áudio: ElevenLabs Scribe ou Cartesia Ink (sem chave, usa o texto do Chrome)
+- segunda checagem do nome: quando quem acordou foi o modelo, a transcrição tem que começar com
+  "Kora"; se não começar, foi falso disparo e a caixinha fica quieta
 - IA: OpenRouter
 - voz: ElevenLabs ou Cartesia, em streaming (sem chave, usa edge-tts, grátis)
 - Home Assistant, webhooks e MCP, como antes
@@ -32,6 +36,7 @@ Depois ele sobe o servidor e abre o Chrome em tela cheia, num perfil só da Kora
 microfone liberados: ela já começa ligada, sem clique. Se o servidor ou o Chrome caírem, ele religa
 os dois sozinho, e a página reconecta o microfone e o servidor a cada 3 segundos.
 Para desligar: Ctrl+C no terminal.
+Para gravar a sua voz e a da família (melhora o modelo da wake word): http://localhost:8000/gravar.
 
 ## Tamanho das respostas
 
@@ -69,12 +74,15 @@ Com as duas chaves de voz, `KORA_TTS_PROVIDER=elevenlabs` ou `cartesia` escolhe 
 - `POST /api/kora` texto → resposta em NDJSON (frases e áudio)
 - `POST /api/kora/voz` áudio WAV 16 kHz em base64 → transcreve e responde do mesmo jeito
 - `GET /api/health` mostra o que está configurado
+- `GET /gravar` e `POST /api/gravar` gravações para treinar a wake word (ficam em `wakeword/dados/gravacoes/`, fora do git)
 
 ## Testes
 
 ```bash
 node tests/wake.test.js
 node tests/vad.test.js     # o Silero só roda se o onnxruntime-node estiver instalado
+node tests/wakeword.test.js  # confere que o navegador dá as mesmas notas do treino (precisa do onnxruntime-node)
+python tests/test_wake_check.py
 python tests/test_resposta.py
 python tests/test_sem_inventar.py
 python tests/test_nuvem_mock.py
@@ -87,8 +95,11 @@ python tests/test_nuvem_mock.py
 Pedido (`POST /api/kora/voz`, JSON):
 
 ```json
-{"audio": "<WAV 16 kHz mono PCM16 em base64, até 30 s>", "hint": "", "history": [], "audio_format": "pcm"}
+{"audio": "<WAV 16 kHz mono PCM16 em base64, até 30 s>", "hint": "", "history": [], "audio_format": "pcm", "wake_check": true}
 ```
+
+`wake_check: true` quando o modelo da wake word acordou a caixinha: o áudio começa com o "Kora" e a nuvem
+confere. Se a transcrição não começar com "Kora", vem `{"t":"nowake","d":"<o que ouviu>"}` e um `done` sem resposta.
 
 Resposta: uma linha JSON por evento (NDJSON), na ordem em que acontecem:
 
@@ -107,7 +118,7 @@ Resposta: uma linha JSON por evento (NDJSON), na ordem em que acontecem:
 | --- | --- |
 | microfone do computador + eco/ruído do Chrome | 2 microfones I2S + ESP-SR AFE (eco, ruído, ganho) |
 | Silero VAD em ONNX (`vad.js`) | ESP-SR VADNet ou o mesmo Silero |
-| “Kora” pelo reconhecimento do Chrome (`wake.js`) | modelo de wake word treinado para “Kora” (WakeNet ou microWakeWord) |
+| modelo “Kora” (openWakeWord, `wakeword.js`) | microWakeWord treinado com as mesmas vozes e gravações (o modelo do navegador é grande demais para o chip) |
 | `audio.js`: memória de 4 s, WAV 16 kHz | mesmo buffer em PSRAM |
 | `fetch` com NDJSON | HTTP ou WebSocket do ESP-IDF com o mesmo formato |
 | Web Audio tocando PCM 24 kHz | amplificador I2S (MAX98357A) + alto-falante |
