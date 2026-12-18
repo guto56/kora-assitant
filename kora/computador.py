@@ -57,6 +57,7 @@ MAX_PEDIDO = 1000              # caracteres de um pedido para o Orla
 ESPERA_RESPOSTA_S = 45         # quanto a Kora espera o Orla terminar antes de dizer que ainda está fazendo
 LIVRE_PARADO_S = 60            # modo livre: 1 minuto sem pedido desliga
 LIVRE_MAX_S = 180              # modo livre: no máximo 3 minutos ligado (como o modo conversa da caixinha)
+LIVRE_FREIO_S = 300            # pedido em andamento passa dos 3 minutos e termina, mas não dos 5 (como no Orla)
 
 
 def _agora() -> float:
@@ -314,6 +315,9 @@ class Hub:
         agora = _agora()
         motivo = ""
         if agora - self._livre_desde >= LIVRE_MAX_S:
+            # 18/12: pedido em andamento termina antes de desligar (até o freio de 5 minutos)
+            if self._ocupado and agora - self._livre_desde < LIVRE_FREIO_S:
+                return ""
             motivo = "tempo"
         elif not self._ocupado and agora - self._livre_ultimo >= LIVRE_PARADO_S:
             motivo = "parado"

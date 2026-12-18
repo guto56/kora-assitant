@@ -21,6 +21,7 @@ for k in ("ELEVENLABS_API_KEY", "CARTESIA_API_KEY", "HA_URL", "HA_TOKEN", "OPENR
 os.environ["KORA_TZ"] = "America/Cuiaba"
 
 from kora import computador, dados, router, seguranca, skills  # noqa: E402
+from kora.skills import computador as pc  # noqa: E402
 
 hub = computador.hub
 
@@ -276,6 +277,118 @@ def test_tempo_do_modo_livre() -> None:
     assert pc.fim_livre("parado") == pc.FIM_PARADO
     assert pc.fim_livre("tempo") == pc.FIM_TEMPO
     assert pc.fim_livre("voz") == pc.SAIU_LIVRE == "Saí do modo livre."
+
+
+# ---------------------------------------------------------------- pedidos para o Mac (18/12, noite)
+def test_conecta_e_pede_no_mac() -> None:
+    async def t():
+        limpar()
+        pedidos: list[str] = []
+
+        def responde(texto: str) -> str:
+            pedidos.append(texto)
+            return "Fechei o WhatsApp."
+        await orla(responde=responde)
+        # a frase do print do Augusto: antes caía na IA e ela dizia "não entendi"
+        r = await rota("Conecta no meu computador e fecha o WhatsApp.")
+        assert r.reply == "Conectei no seu computador. Fechei o WhatsApp.", r.reply
+        assert pedidos == ["fecha o WhatsApp"], pedidos
+        assert hub.sessao and hub.livre
+        assert r.acoes == [{"tipo": "conversa", "ligar": True, "segundos": 180, "livre": True}]
+        # já conectada: só a resposta do Orla
+        r = await rota("Kora, conecta no Orla e abre o Safari")
+        assert r.reply == "Fechei o WhatsApp." and pedidos[-1] == "abre o Safari", (r.reply, pedidos)
+    rodar(t())
+
+
+def test_conectada_sem_modo_livre_manda_pedido_do_mac() -> None:
+    async def t():
+        limpar()
+        pedidos: list[str] = []
+
+        def responde(texto: str) -> str:
+            pedidos.append(texto)
+            return "Pronto."
+        await orla(responde=responde)
+        # sem conectar: "fecha o WhatsApp" não vai para o Mac e a IA não recebe a ferramenta do computador
+        r = await rota("Kora, fecha o WhatsApp")
+        assert pedidos == [] and router.COMPUTADOR_TOOL not in r.tools
+        await hub.definir_sessao(True, "voz")
+        assert not hub.livre
+        r = await rota("Kora, minimiza o Chrome")
+        assert r.reply == "Pronto." and pedidos == ["minimiza o Chrome"] and hub.livre, (r.reply, pedidos)
+        await hub.definir_livre(False, "voz")
+        r = await rota("manda uma mensagem no WhatsApp pra Ana dizendo que já chego")
+        assert pedidos[-1] == "manda uma mensagem no WhatsApp pra Ana dizendo que já chego", pedidos
+        await hub.definir_livre(False, "voz")
+        # pedido que não é do Mac continua com as skills (e com a casa)
+        n = len(pedidos)
+        r = await rota("liga um timer de 5 minutos")
+        assert r.reply == "Timer de 5 minutos." and len(pedidos) == n
+        r = await rota("abre a cortina da sala")
+        assert len(pedidos) == n
+        # o resto que cai na IA leva a ferramenta usar_computador e a dica
+        r = await rota("me explica o que é um firewall")
+        assert r.kind in ("llm", "web")
+        if r.kind == "llm":
+            assert router.COMPUTADOR_TOOL in r.tools and router.COMPUTADOR_DICA in r.context
+    rodar(t())
+
+
+def test_ferramenta_usar_computador() -> None:
+    async def t():
+        limpar()
+        r = await router.COMPUTADOR_TOOL.handler({"pedido": "abre o Finder"})
+        assert r == pc.APP_FECHADO
+        await orla(responde=lambda texto: f"Feito: {texto}.")
+        await hub.definir_sessao(True, "voz")
+        r = await router.COMPUTADOR_TOOL.handler({"pedido": "abre o Finder"})
+        assert r == "Feito: abre o Finder." and hub.livre
+        assert router.COMPUTADOR_TOOL.speak_result
+        assert (await router.COMPUTADOR_TOOL.handler({})).startswith("Faltou")
+    rodar(t())
+
+
+def test_duas_acoes_numa_frase() -> None:
+    async def t():
+        limpar()
+        assert skills.dividir("liga um timer de 5 minutos e toca radio") == ["liga um timer de 5 minutos", "toca radio"]
+        assert skills.dividir("apaga a luz depois toca jazz") == ["apaga a luz", "toca jazz"]
+        assert skills.dividir("liga o timer, toca radio e me diz o clima") == ["liga o timer", "toca radio", "me diz o clima"]
+        for inteira in ("liga a luz da sala e da cozinha", "toca rock e pop", "adiciona arroz e feijao na lista"):
+            assert skills.dividir(inteira) == [inteira], inteira
+        r = await rota("liga um timer de 5 minutos e liga um timer de 10 minutos")
+        assert [a.get("dur") for a in r.acoes] == [300, 600], r.acoes
+        assert r.reply == "Timer de 5 minutos. Timer de 10 minutos.", r.reply
+        # a segunda parte sem dono: a primeira já foi feita, então a Kora avisa da outra
+        r = await rota("liga um timer de 3 minutos e desmarca o pneu")
+        assert [a.get("dur") for a in r.acoes] == [180] and "eu não entendi" in r.reply, r.reply
+        # "conecta … e …" não é dividido: o Orla faz em passos
+        await orla(responde=lambda texto: "Ok.")
+        r = await rota("conecta no meu computador e abre o Chrome e pesquisa eJPT")
+        assert r.reply == "Conectei no seu computador. Ok.", r.reply
+    rodar(t())
+
+
+def test_tres_minutos_nao_cortam_pedido() -> None:
+    relogio = [1000.0]
+    original = computador._agora
+    computador._agora = lambda: relogio[0]
+    try:
+        async def t():
+            limpar()
+            await orla()
+            await hub.definir_livre(True, "voz")
+            hub._ocupado = 1
+            relogio[0] += computador.LIVRE_MAX_S + 10
+            assert await hub.conferir_tempo() == "" and hub.livre
+            relogio[0] = 1000.0 + computador.LIVRE_FREIO_S + 1
+            assert await hub.conferir_tempo() == "tempo" and not hub.livre
+            hub._ocupado = 0
+        rodar(t())
+    finally:
+        computador._agora = original
+        hub.livre_fim = ""
 
 
 if __name__ == "__main__":

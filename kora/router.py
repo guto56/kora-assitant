@@ -175,12 +175,50 @@ META_TOOL = Tool(
 )
 
 
+async def _usar_computador(args: dict[str, Any]) -> str:
+    """O pedido vai para o Orla fazer no Mac; o que ele responder a Kora fala (speak_result)."""
+    from . import computador
+    from .skills import computador as pc
+    pedido = str(args.get("pedido") or "").strip()
+    if not pedido:
+        return "Faltou dizer o que fazer no computador."
+    hub = computador.hub
+    if not hub.executores():
+        return pc.APP_FECHADO
+    if not hub.livre:
+        await hub.definir_livre(True, "voz")
+    r = await hub.pedir(pedido)
+    return pc.AINDA_FAZENDO if r is None else (r or pc.ORLA_PAROU)
+
+
+# 18/12: só entra na lista quando o computador está conectado (sessão) e o Orla está aberto
+COMPUTADOR_TOOL = Tool(
+    name="usar_computador",
+    description=("Faz um pedido no computador (Mac) da pessoa, pelo app Orla: abrir, fechar ou mexer em apps e "
+                 "sites, clicar, digitar, mandar mensagem num app, pesquisar no navegador. Passe o pedido como a "
+                 "pessoa falou."),
+    parameters={"type": "object", "properties": {"pedido": {"type": "string", "description": "o que fazer no Mac"}},
+                "required": ["pedido"]},
+    handler=_usar_computador,
+    group="computador",
+    speak_result=True,
+)
+COMPUTADOR_DICA = ("O computador da pessoa está conectado: pedidos para fazer algo no Mac (abrir, fechar, clicar, "
+                   "digitar, mandar mensagem num app, pesquisar no navegador) vão para a ferramenta usar_computador, "
+                   "com o pedido como ela falou. Não diga que não entendeu um pedido desses.")
+
+
 async def route(text: str, history: list[dict[str, str]], estado: dict[str, Any] | None = None) -> Route:
-    from . import seguranca, skills
+    from . import computador, seguranca, skills
     pronta = seguranca.guarda(text)  # identidade e manipulação: resposta fixa, sem IA
     if pronta:
         return Route("local", reply=pronta, skill="seguranca")
-    r = await skills.atender(skills.Ctx(text, history, estado or {}))
+    ctx = skills.Ctx(text, history, estado or {})
+    # 18/12: duas ações numa frase ("liga um timer de 5 minutos e toca rádio"): cada parte pelas skills, antes da
+    # frase inteira (senão a primeira skill pega a frase toda e a segunda ação some). None = vai inteira.
+    r = await skills.atender_partes(ctx)
+    if r is None:
+        r = await skills.atender(ctx)
     if r is not None:
         if r.rota == "web":
             return Route("web", skill="pesquisa")
@@ -196,6 +234,9 @@ async def route(text: str, history: list[dict[str, str]], estado: dict[str, Any]
             context.append(hint)
     if not tools and any(t.group not in ("meta", "web", "ha") or casa for t in registry.tools.values()):
         tools = [META_TOOL]
+    if computador.hub.sessao and computador.hub.executores() and skills.ativa("computador"):
+        tools.append(COMPUTADOR_TOOL)
+        context.append(COMPUTADOR_DICA)
     if config.WEB_SEARCH and skills.ativa("pesquisa"):
         tools.append(WEB_TOOL)  # o modelo pesquisa o que o roteador não reconheceu, em vez de chutar
     return Route("llm", tools=tools, context=context)
@@ -220,5 +261,6 @@ def build_messages(text: str, history: list[dict[str, str]], context: list[str],
 
 def register_builtin() -> None:
     registry.register(META_TOOL)
+    registry.register(COMPUTADOR_TOOL)   # sem palavras-chave: o roteador só põe na lista com o computador conectado
     if config.WEB_SEARCH:
         registry.register(WEB_TOOL)

@@ -9,13 +9,19 @@ pessoa fala vai para o Orla fazer na tela do Mac, e a Kora fala o que ele respon
 livre" ou "desconecta" desligam; sozinho, desliga com 1 minuto sem pedido ou no máximo 3 minutos depois de
 ligar, e a caixinha sai do modo conversa junto. Sem o Orla aberto, "modo livre de 3 minutos" continua sendo o
 modo conversa.
+
+Pedidos para o Mac (18/12, noite): "conecta no meu computador e fecha o WhatsApp" conecta, liga o modo livre e
+manda "fecha o WhatsApp" para o Orla. Já conectada (sem o modo livre), um pedido que é claramente do Mac (verbo
+como abre, fecha, clica, digita, manda, pesquisa + um app, site, aba, janela, arquivo…) liga o modo livre e vai
+para o Orla também. Sem isso a frase caía na IA, que não tem o computador e dizia "não entendi".
 """
 from __future__ import annotations
 
 import re
 
 from .. import computador
-from . import Ctx, Resposta, Skill, ativa as skill_ativa, get as skill_get
+from ..text import norm
+from . import Ctx, Resposta, Skill, ativa as skill_ativa, get as skill_get, restaura
 from .conversa import SEGUNDOS as CONVERSA_SEGUNDOS, ligada_agora as conversa_ligada
 
 _PC = r"(?:computador|pc|mac|macbook|notebook|note|maquina|orla)"   # "conecta no Orla" (o app do Mac) também
@@ -49,6 +55,20 @@ _STATUS = re.compile(
     r"|^(?:voce )?(?:esta|ta) conectada (?:no|ao|com o|com) (?:meu )?" + _PC + r"$"
     r"|^(?:voce )?(?:esta|ta) (?:vendo|enxergando|acessando) (?:o )?(?:meu )?" + _PC + r"$")
 
+# pedido que é claramente do Mac: verbo de ação no começo + um app, site ou peça do computador na frase
+_MAC_VERBO = (r"(?:abre|abrir|abra|fecha|fechar|feche|minimiza|minimizar|minimize|maximiza|maximizar|esconde|esconder|"
+              r"clica|clicar|clique|digita|digitar|digite|escreve|escrever|escreva|manda|mandar|mande|envia|enviar|envie|"
+              r"pesquisa|pesquisar|pesquise|procura|procurar|procure|rola|rolar|role|copia|copiar|copie|cola|colar|cole|"
+              r"seleciona|selecionar|entra|entrar|entre|inicia|iniciar|inicie|comeca|comecar|comece|cria|criar|crie|"
+              r"responde|responder|responda|le|ler|leia|mostra|mostrar|mostre|salva|salvar|salve|baixa|baixar|baixe|"
+              r"atualiza|atualizar|atualize|recarrega|recarregar|volta|voltar|avanca|avancar|troca|trocar|muda|mudar)")
+_MAC_ALVO = (r"\b(?:whatsapp|whats|zap|chrome|safari|firefox|navegador|finder|terminal|vscode|vs code|youtube|google|"
+             r"gmail|email|e mail|meet|zoom|teams|discord|slack|telegram|instagram|notion|word|excel|powerpoint|pdf|"
+             r"aba|abas|janela|janelas|app|aplicativo|site|pagina|pasta|arquivo|arquivos|documento|planilha|tela|"
+             r"reuniao|mensagem|mensagens|mac|macbook|computador|orla)\b")
+_MAC = re.compile(r"^(?:(?:pode|consegue|quero que voce|preciso que voce|da pra|voce pode) )?(?:me )?" + _MAC_VERBO +
+                  r"\b.*" + _MAC_ALVO)
+
 SEM_PAREAR = ("Ainda não tem computador pareado. Abra o Orla no Mac, pegue o código em Ajustes › Kora e "
               "digite nos Ajustes da Kora.")
 APP_FECHADO = "O Orla não está aberto no computador. Abra ele e me peça de novo."
@@ -78,25 +98,55 @@ def fim_livre(motivo: str) -> str:
 
 
 def _limpo(ctx: Ctx) -> str:
-    return re.sub(r"^(?:ei |oi |ok )?(?:kora|cora) (?:e )?", "", ctx.t).strip(" .,!?")
+    return re.sub(r"^(?:ei |oi |ok )?(?:kora|cora|core|korah|korra) (?:e )?", "", ctx.t).strip(" .,!?")
 
 
 def _sem_nome(texto: str) -> str:
     """O pedido como a pessoa falou (com acentos), sem o "Kora," do começo: é o que vai para o Orla."""
-    return re.sub(r"^\s*(?:(?:ei|oi|ok)\s+)?(?:kora|cora)\b[\s,.!]*(?:e\s+)?", "", str(texto or ""), flags=re.I).strip()
+    return re.sub(r"^\s*(?:(?:ei|oi|ok)\s+)?(?:kora|cora|core|korah|korra)\b[\s,.!]*(?:e\s+)?", "", str(texto or ""), flags=re.I).strip()
 
 
 def _partes(t: str) -> tuple[bool, str]:
-    """(pede para conectar, o que pede junto: "" | "conversa" | "livre")."""
+    """(pede para conectar, o que pede junto: "" | "conversa" | "livre" | "pedido")."""
+    conecta, junto, _ = _partes_resto(t)
+    return conecta, junto
+
+
+def _partes_resto(t: str) -> tuple[bool, str, str]:
+    """Como _partes, mais o resto da frase quando é um pedido para o Mac ("conecta … e fecha o WhatsApp")."""
     if _CONECTA.match(t):
-        return True, ""
+        return True, "", ""
     m = re.match(r"^(.+?) e (.+)$", t)
     if m and _CONECTA.match(m.group(1)):
-        if _LIVRE_LIGA.match(m.group(2)):
-            return True, "livre"
-        if _CONVERSA.match(m.group(2)):
-            return True, "conversa"
-    return False, ""
+        resto = m.group(2).strip()
+        if _LIVRE_LIGA.match(resto):
+            return True, "livre", ""
+        if _CONVERSA.match(resto):
+            return True, "conversa", ""
+        if len(resto.split()) >= 2 or _MAC.match(resto):
+            return True, "pedido", resto
+    return False, "", ""
+
+
+def pedido_mac(t: str) -> bool:
+    """O texto (normalizado) é claramente um pedido para fazer no Mac?"""
+    return bool(_MAC.match(t))
+
+
+def fica_inteiro(t: str) -> bool:
+    """A frase não é dividida em partes (kora/skills/__init__.py, atender_partes): é do Orla inteira."""
+    t = re.sub(r"^(?:ei |oi |ok )?(?:kora|cora|core|korah|korra) (?:e )?", "", t).strip(" .,!?")
+    hub = computador.hub
+    return bool(_partes(t)[0] or (hub.executores() and (hub.livre or (hub.sessao and _MAC.match(t)))))
+
+
+def _original(resto: str, texto: str) -> str:
+    """O resto da frase como a pessoa falou (com acentos e maiúsculas), para o Orla."""
+    orig = _sem_nome(texto)
+    m = re.match(r"^(.+?)\s+e\s+(.+)$", orig, flags=re.I | re.S)
+    if m and norm(m.group(2)) == resto:
+        return m.group(2).strip(" .!")
+    return restaura(resto, orig)
 
 
 class Computador(Skill):
@@ -105,7 +155,8 @@ class Computador(Skill):
     descricao = ("Conecta a Kora no Orla, o assistente do seu Mac. Pareie uma vez: o Orla mostra um código em "
                  "Ajustes › Kora e você digita aqui. No modo livre a Kora manda o que você fala e o Orla faz na "
                  "tela do Mac (clica, digita, pesquisa).")
-    exemplos = ["Kora, conecta no meu computador", "Kora, ativa o modo livre",
+    exemplos = ["Kora, conecta no meu computador", "Kora, conecta no meu computador e fecha o WhatsApp",
+                "Kora, ativa o modo livre",
                 "Kora, conecta no meu computador e ativa o modo livre", "Para", "Kora, sai do modo livre",
                 "Kora, desconecta", "Kora, você está conectada no computador?"]
     ordem = 4                  # antes do modo conversa: "conecta ... e liga o modo conversa" é daqui
@@ -134,6 +185,17 @@ class Computador(Skill):
             # a caixinha ouve sem "Kora" pelos mesmos 3 minutos do modo livre e para junto com ele
             acoes = [{"tipo": "conversa", "ligar": True, "segundos": computador.LIVRE_MAX_S, "livre": True}]
         return Resposta(fala, acoes=acoes)
+
+    async def fazer(self, ctx: Ctx, pedido: str, fala_antes: str = "") -> Resposta:
+        """Liga o modo livre (se precisar) e manda o pedido para o Orla; a Kora fala o que ele respondeu."""
+        hub = computador.hub
+        if not hub.executores():
+            falta = SEM_PAREAR if not hub.pareados() else SEM_ORLA if hub.online() else APP_FECHADO
+            return Resposta(f"{fala_antes} {falta}".strip())
+        ligou = await self._ligar_livre(ctx, "")
+        r = await hub.pedir(pedido)
+        fala = AINDA_FAZENDO if r is None else (r or ORLA_PAROU)
+        return Resposta(f"{fala_antes} {fala}".strip(), acoes=ligou.acoes if ligou else [])
 
     async def responder(self, ctx: Ctx) -> Resposta | None:
         t = _limpo(ctx)
@@ -170,8 +232,11 @@ class Computador(Skill):
                 return Resposta(NAO_CONECTADA)
             await hub.definir_sessao(False, "voz")
             return Resposta(DESCONECTOU)
-        conecta, junto = _partes(t)
+        conecta, junto, resto = _partes_resto(t)
         if not conecta:
+            # já conectada e o pedido é claramente do Mac: liga o modo livre e manda para o Orla
+            if hub.sessao and hub.executores() and _MAC.match(t):
+                return await self.fazer(ctx, _sem_nome(ctx.text))
             return None
         if not hub.pareados():
             return Resposta(SEM_PAREAR)
@@ -181,6 +246,8 @@ class Computador(Skill):
         if not ja:
             await hub.definir_sessao(True, "voz")
         fala = JA_CONECTADA if ja else CONECTOU
+        if junto == "pedido":
+            return await self.fazer(ctx, _original(resto, ctx.text), "" if ja else fala)
         if junto == "livre":
             if hub.executores() or not re.search(r"(?:de|por) (?:3|tres) minutos", t):
                 return await self._ligar_livre(ctx, t, fala)

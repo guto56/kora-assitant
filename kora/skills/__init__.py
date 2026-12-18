@@ -263,6 +263,53 @@ async def atender(ctx: Ctx) -> Resposta | None:
     return None
 
 
+# Duas ações numa frase (18/12): "liga um timer de 5 minutos e toca rádio", "apaga a luz, depois toca jazz".
+# Só divide antes de um verbo de pedido, para não quebrar "luz da sala e da cozinha" nem "rock e pop".
+_VERBOS = (r"(?:liga|desliga|toca|coloca|poe|bota|abre|fecha|apaga|acende|para|pausa|continua|aumenta|abaixa|diminui|"
+           r"cria|adiciona|anota|me lembra|lembra|marca|agenda|manda|envia|pesquisa|procura|mostra|me diz|me fala|"
+           r"minimiza|clica|digita|tira|inicia|comeca|ativa|desativa|conecta|desconecta|confere|define|programa|"
+           r"cancela|remove|desmarca|pula|repete)")
+_DIVIDE = re.compile(r"(?:\s*,\s*(?:e\s+)?(?:depois\s+)?|\s+e\s+depois\s+|\s+depois\s+|\s+e\s+tambem\s+|\s+e\s+)"
+                     r"(?=" + _VERBOS + r"\b)")
+MAX_PARTES = 3
+NAO_ENTENDI_PARTE = "A parte “{}” eu não entendi."
+
+
+def dividir(t: str) -> list[str]:
+    """Partes de um pedido (texto normalizado) com mais de uma ação; uma só = não divide."""
+    partes = [p.strip(" ,") for p in _DIVIDE.split(t) if p and p.strip(" ,")]
+    if len(partes) < 2 or len(partes) > MAX_PARTES:
+        return [t]
+    return partes
+
+
+async def atender_partes(ctx: Ctx) -> Resposta | None:
+    """Uma frase com duas ou três ações: cada parte passa pelas skills. A primeira sem dono devolve None (a frase
+    vai inteira pelo caminho de sempre, nada foi feito); uma parte depois sem dono vira um aviso, já que as
+    anteriores já rodaram."""
+    partes = dividir(ctx.t)
+    if len(partes) < 2:
+        return None
+    from . import computador
+    if computador.fica_inteiro(ctx.t):
+        return None            # vai inteira para o Orla (modo livre, "conecta … e …", pedido do Mac): ele faz em passos
+    falas: list[str] = []
+    acoes: list[dict[str, Any]] = []
+    for i, parte in enumerate(partes):
+        sub = Ctx(restaura(parte, ctx.text), ctx.history, ctx.estado)
+        r = await atender(sub)
+        if r is None or r.rota == "web":
+            if i == 0:
+                return None
+            falas.append(NAO_ENTENDI_PARTE.format(sub.text))
+            continue
+        if r.fala:
+            falas.append(r.fala)
+        acoes.extend(r.acoes)
+    log.info("pedido com %d partes", len(partes))
+    return Resposta(" ".join(falas), acoes=acoes)
+
+
 async def iniciar() -> None:
     """Na subida do servidor: aplica os ajustes guardados (ex.: endereço do Home Assistant)."""
     for skill in REGISTRO:
