@@ -52,6 +52,7 @@ mudar os ajustes e conectar ou desconectar contas.
 | Lembretes | "me lembra às 18h de comprar pão", "daqui a 20 minutos me lembra de tirar o bolo", "quais são meus lembretes?", "cancela o lembrete do médico" | nada: ficam guardados no servidor (`.kora/`), tocam na caixinha na hora e continuam depois de reiniciar |
 | Listas | "coloca arroz e feijão na lista de compras", "o que tem na lista?", "tira o arroz da lista", "lista de tarefas" | nada: guardadas no servidor. Sem nome, é a lista de compras |
 | Clima | "como tá o tempo?", "vai chover amanhã?", "quantos graus em São Paulo?" | nada: Open-Meteo, grátis e sem conta. Cidade padrão Cuiabá, muda no menu ou em `KORA_CIDADE` |
+| Música (Spotify) | "toca Legião Urbana", "toca a playlist de rock", "pausa a música", "próxima", "que música é essa?" | conta Premium e um app seu no Spotify (passo a passo abaixo) |
 | Hora e data | "que horas são?", "que dia é hoje?" | nada |
 | Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | endereço e token do Home Assistant (passo a passo abaixo) |
 | Pesquisa na web | "quanto tá o dólar?" | `OPENROUTER_API_KEY` |
@@ -63,6 +64,24 @@ pelo próprio computador (localhost) e recusa pedidos vindos de outros sites.
 
 No modo conversa a Kora ignora calada o que não parece ser para ela: silêncio, ruído, "hm" e o que a
 transcrição inventa no silêncio ("obrigado por assistir"). O detector de fala da caixinha já corta o resto.
+
+### Conectar o Spotify
+
+A Kora usa o Spotify dela, com um app seu no Spotify (é grátis, mas o Spotify só deixa controlar
+a música com conta **Premium**). Ela controla um Spotify que esteja aberto no celular, no
+computador ou na TV.
+
+1. Entre em [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) com a sua conta e clique em **Create app**.
+2. Nome e descrição: qualquer um (ex.: Kora). Em **Redirect URIs** coloque exatamente
+   `http://127.0.0.1:8000/oauth/musica/callback` (se mudou a porta no `KORA_PORT`, use a sua).
+3. Marque **Web API**, aceite os termos do Spotify e salve.
+4. Abra **Settings** do app e copie o **Client ID** (o Client Secret não é usado).
+5. No menu **Skills** (`http://localhost:8000/skills`), cartão Música: cole o Client ID, salve e
+   clique em **Conectar conta**. Faça o login do Spotify e volte.
+
+O login é OAuth com PKCE: a Kora não vê sua senha e o token fica só neste computador, em `.kora/`
+(fora do git). Também dá para pôr o Client ID no `.env` como `SPOTIFY_CLIENT_ID`. Para tirar o
+acesso, **Desconectar conta** no menu.
 
 ### Conectar o Home Assistant
 
@@ -156,6 +175,7 @@ python tests/test_sem_inventar.py
 python tests/test_skills.py     # skills, menu, timers, comandos, casa e modo conversa
 python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)
 python tests/test_lembretes_listas.py  # lembretes (guardar, tocar na hora, reiniciar) e listas
+python tests/test_musica.py     # Spotify simulado: login PKCE, tocar, pausar, sem aparelho, sem Premium
 node tests/timers.test.js       # timers da caixinha: vários ao mesmo tempo, sobrevivem a recarregar
 python tests/test_nuvem_mock.py
 python tests/test_aprender.py   # rótulo automático, guardar/apagar, agenda e decisão de troca
