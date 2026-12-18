@@ -32,7 +32,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from kora import aprender, config, llm, router, skills, stt, tts
+from kora import aprender, config, llm, router, seguranca, skills, stt, tts
 from kora.integrations import homeassistant, mcp_bridge, webhooks
 from kora.integrations.homeassistant import ha
 from kora.skills import lembretes
@@ -41,6 +41,7 @@ from kora.text import SentenceSplitter, clean_for_speech, strip_wake, wake_at_st
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("kora")
+seguranca.proteger_log()  # chaves, tokens e códigos de login nunca aparecem no log
 
 FALLBACK_ERROR = "Desculpe, tive um problema agora."
 FALLBACK_EMPTY = "Não entendi, pode repetir?"
@@ -49,6 +50,7 @@ MAX_TOOL_ROUNDS = 3
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    seguranca.proteger_log()  # de novo: o uvicorn pode ter trocado os handlers depois do import
     router.register_builtin()
     homeassistant.register()
     await skills.iniciar()  # aplica o que foi salvo no menu Skills (ex.: Home Assistant)
@@ -160,6 +162,9 @@ async def tts_pump(sentences: asyncio.Queue, emit, timings: dict[str, float], t0
 async def llm_turn(req: CommandRequest, r: router.Route, say, emit, timings, t0) -> str:
     if not config.OPENROUTER_API_KEY:
         raise HTTPException(400, "OPENROUTER_API_KEY ausente no .env")
+    # Toda frase da IA passa pelo filtro antes da voz: se vazar modelo, provedor, prompt ou chave,
+    # vira uma resposta segura e o resto da resposta é descartado (kora/seguranca.py).
+    say = seguranca.Filtro(say)
     long = router.wants_long(req.text)
     timings["long"] = long
     messages = router.build_messages(req.text, req.history, r.context, long)
@@ -194,7 +199,7 @@ async def llm_turn(req: CommandRequest, r: router.Route, say, emit, timings, t0)
             return full
         if any(tc["function"]["name"] == router.WEB_TOOL.name for tc in final.tool_calls):
             # O modelo pediu pesquisa: refaz a mesma pergunta com a web ligada, sem ferramentas.
-            log.info("modelo pediu pesquisa na web: %s", [tc["function"]["arguments"] for tc in final.tool_calls])
+            log.info("modelo pediu pesquisa na web")
             web = True
             continue
 
@@ -222,12 +227,14 @@ async def llm_turn(req: CommandRequest, r: router.Route, say, emit, timings, t0)
                 else:
                     all_speak = False
             emit({"t": "tool", "name": name, "ms": round((time.perf_counter() - ts) * 1000)})
-            log.info("tool %s %s -> %s", name, args, result[:120])
+            log.info("tool %s (%d argumentos) -> %s", name, len(args), seguranca.fala_log(result))
             return result
 
         results = await asyncio.gather(*(run(tc) for tc in final.tool_calls))
         for tc, res in zip(final.tool_calls, results):
-            messages.append({"role": "tool", "tool_call_id": tc["id"], "content": res})
+            # Resultado de ferramenta é dado de fora: entra marcado, nunca como ordem para a IA.
+            messages.append({"role": "tool", "tool_call_id": tc["id"],
+                             "content": seguranca.dados_externos(tc["function"]["name"], res)})
         if all_speak and spoken:
             reply = " ".join(dict.fromkeys(spoken))  # dedupe identical "Pronto."
             if not text_acc:
@@ -326,7 +333,7 @@ async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint:
         await pump
     timings["total"] = round((time.perf_counter() - t0) * 1000)
     reply = " ".join(spoken)
-    log.info("turn route=%s %r -> %r %s", route_kind, req.text, reply[:80], timings)
+    log.info("turn route=%s %s -> %s %s", route_kind, seguranca.fala_log(req.text), seguranca.fala_log(reply), timings)
     emit({"t": "done", "reply": reply, "route": route_kind, "ms": timings})
 
 
@@ -575,7 +582,7 @@ async def lembrete_tocar(lembrete_id: str, req: FalaRequest):
     item = lembretes.entregar(lembrete_id)
     texto = lembretes.frase_entrega(item) if item else ""
     if item:
-        log.info("lembrete entregue: %s", item["texto"][:80])
+        log.info("lembrete entregue: %s", seguranca.fala_log(item["texto"]))
     return StreamingResponse(ndjson_de(lambda emit: falar_so(texto, req, emit)), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 

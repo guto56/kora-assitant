@@ -12,6 +12,7 @@ import io
 import logging
 import wave
 
+from .seguranca import fala_log
 from . import config, tts  # tts.http: mesma conexão keep-alive da voz (mesmo host)
 
 log = logging.getLogger("kora.stt")
@@ -68,5 +69,5 @@ async def transcribe(wav: bytes) -> str:
     if resp.status_code >= 400:
         raise STTError(f"{name} {resp.status_code}: {resp.text[:240]}")
     text = (resp.json().get("text") or "").strip()
-    log.info("stt %s -> %r", name, text[:80])
+    log.info("stt %s -> %s", name, fala_log(text))
     return text

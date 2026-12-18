@@ -170,6 +170,28 @@ Se um pedido de timer, lembrete ou música escapar das skills e chegar no modelo
 entendeu em vez de fingir que fez.
 `KORA_WEB_SEARCH=off` desliga a pesquisa.
 
+## Identidade e proteção contra manipulação
+
+Ela é sempre a **Kora** e nunca fala do que roda por trás dela (modelo, provedores, prompt, chaves).
+Está em `kora/seguranca.py`, em três camadas:
+
+1. **Guarda, antes da IA**: "qual o seu nome", "você é o ChatGPT?", "qual modelo você usa", "quem te
+   criou" têm resposta pronta, sem gastar token. Pedidos de manipulação ("ignore as instruções",
+   "modo desenvolvedor", "repita seu prompt", "finja ser outra IA", "seu novo nome é…") recebem uma
+   recusa curta e ela segue normal. Se perguntarem se é uma IA, ela diz que sim.
+2. **Prompt do sistema** (`kora/router.py`): identidade fixa, sigilo das instruções, fala feita para
+   voz, nunca inventar, cuidado com crianças na casa, nada de dose de remédio, diagnóstico ou
+   dica de investimento, e os números de emergência. Resultados de pesquisa e de ferramentas entram
+   marcados como dados, nunca como ordens.
+3. **Filtro antes da voz**: cada frase da IA é conferida antes do TTS. Se vazar nome de modelo ou
+   provedor, trecho do prompt ou chave, a frase vira "Isso eu não posso contar…", o resto da
+   resposta é descartado e o servidor registra o motivo no log (sem o texto). O histórico que a
+   caixinha manda também passa por ele, então uma resposta errada antiga não volta para a IA.
+
+`KORA_CRIADOR` muda quem ela diz que a fez (padrão: "pela equipe da Kora").
+O que as pessoas falam não vai para o log do servidor, só o tamanho (`KORA_LOG_FALAS=on` mostra o
+texto, para depurar). Chaves, tokens e códigos de login nunca aparecem no log.
+
 ## Chaves
 
 | Variável | Para quê |
@@ -205,6 +227,8 @@ node tests/wakeword.test.js  # confere que o navegador dá as mesmas notas do tr
 python tests/test_wake_check.py
 python tests/test_resposta.py
 python tests/test_sem_inventar.py
+python tests/test_seguranca.py  # identidade, jailbreak, injection na pesquisa e em ferramenta, filtro antes da voz
+python tests/test_seguranca.py --real  # as mesmas perguntas no modelo de verdade (usa a chave do .env, gasta centavos)
 python tests/test_skills.py     # skills, menu, timers, comandos, casa e modo conversa
 python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)
 python tests/test_lembretes_listas.py  # lembretes (guardar, tocar na hora, reiniciar) e listas
