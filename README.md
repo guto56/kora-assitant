@@ -56,7 +56,10 @@ mudar os ajustes e conectar ou desconectar contas.
 | Música (Spotify) | "toca Legião Urbana", "toca a playlist de rock", "pausa a música", "próxima", "que música é essa?" | botão **Conectar** e conta Premium |
 | Google Agenda | "o que eu tenho hoje?", "qual meu próximo compromisso?", "minha agenda de amanhã" | botão **Conectar** com a conta Google. Só leitura |
 | Rotina bom dia | "bom dia", "como tá meu dia?" | nada: fala a hora e o clima. Com a Google Agenda conectada, também os compromissos de hoje |
-| Hora e data | "que horas são?", "que dia é hoje?" | nada |
+| Hora e data | "que horas são?", "que dia é hoje?", "que horas são em Tóquio?" | nada. Cidades fora da lista usam o fuso do Open-Meteo (grátis, sem conta) |
+| Contas e conversões | "quanto é 7 vezes 8?", "15% de 80", "raiz quadrada de 144", "quantos centímetros tem um metro?", "converte 10 km em milhas", "quantas colheres de sopa tem uma xícara?", "30 graus Celsius em Fahrenheit" | nada: calcula na hora, sem internet |
+| Datas e feriados | "quantos dias faltam pro Natal?", "quando é o Carnaval?", "qual o próximo feriado?", "amanhã é feriado?", "quais os feriados de abril?", "que dia da semana cai 7 de outubro?", "qual a fase da lua?" | nada: feriados nacionais calculados aqui. Para "quantos dias faltam pro meu aniversário?", ponha a data no menu |
+| Sorteios e brincadeiras | "cara ou coroa", "rola um dado", "escolhe um número de 1 a 100", "sorteia entre João, Maria e Pedro", "pedra, papel e tesoura" | nada |
 | Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | o endereço da casa e o botão **Conectar** (login do próprio Home Assistant) |
 | Ar-condicionado (Gree) | "liga o ar", "ar em 22 graus", "deixa o ar mais frio", "modo seco", "ventilação do ar no máximo", "liga o swing do ar", "desliga o ar daqui a 1 hora", "como está o ar?" | nada: a Kora acha o ar Gree sozinha no mesmo Wi-Fi e controla pela rede local, sem conta e sem nuvem. Sem Gree, usa o ar do Home Assistant |
 | Pesquisa na web | "quanto tá o dólar?" | `OPENROUTER_API_KEY` |
@@ -267,6 +270,7 @@ python tests/test_seguranca.py --real  # as mesmas perguntas no modelo de verdad
 python tests/test_skills.py     # skills, menu, timers, comandos, casa e modo conversa
 python tests/test_ar.py         # ar Gree simulado (firmware antigo e novo): achar, ligar, temperatura, timer, menu
 python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)
+python tests/test_alexa_locais.py  # contas, conversões, datas e feriados, sorteios e hora em outras cidades
 python tests/test_lembretes_listas.py  # lembretes (guardar, tocar na hora, reiniciar) e listas
 python tests/test_musica.py     # Spotify simulado: login PKCE, tocar, pausar, sem aparelho, sem Premium
 python tests/test_bomdia_agenda.py  # rotina de bom dia e Google Agenda simulados
