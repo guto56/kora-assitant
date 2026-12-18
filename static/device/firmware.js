@@ -69,6 +69,7 @@
     speakingEndedAt: 0,
     wakeVersao: null,        // versão do kora.onnx carregado (muda quando o retreino troca o modelo)
     aprendizado: null,       // resumo de /api/aprender para os Ajustes
+    computador: null,        // resumo de /api/computador (app do Mac) para os Ajustes
   };
 
   /* ---------------------------------------------------------------- tela */
@@ -1037,6 +1038,8 @@
       ["IA", h.llm_ready ? h.model : "sem OPENROUTER_API_KEY"],
       ["Voz", h.tts.ready ? `${h.tts.provider} (${h.tts.model})` : `${h.tts.provider}: falta a chave`],
       ["Casa", h.home_assistant ? `Home Assistant, ${h.ha_entities} aparelhos` : "Home Assistant desligado"],
+      ["Computador", !h.computador || !h.computador.pareados ? "nenhum Mac vinculado"
+        : h.computador.sessao ? "Kora conectada no Mac" : h.computador.online ? "app do Mac aberto" : "app do Mac fechado"],
     ] : [["Servidor", "sem resposta de /api/health"]];
     $("cloud").innerHTML = cloud.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
     $("sttSel").disabled = !h || h.stt.provider === "navegador";
@@ -1078,6 +1081,93 @@
     });
   }
 
+  /* ---------------------------------------------------------------- computador (app do Mac) */
+  // O app Kora do Mac mostra um código de 6 dígitos; aqui a pessoa digita e vincula. Depois,
+  // "Kora, conecta no meu computador" acende o ícone dela na barra de cima do Mac (kora/computador.py).
+  async function loadComputador() {
+    try {
+      const r = await fetch("/api/computador", { cache: "no-store", signal: AbortSignal.timeout(4000) });
+      S.computador = r.ok ? await r.json() : null;
+    } catch { S.computador = null; }
+    renderComputador();
+  }
+
+  function renderComputador() {
+    const info = $("pcInfo"), lista = $("pcLista");
+    if (!info || !lista) return;
+    const c = S.computador;
+    if (!c) { info.textContent = "Sem resposta do servidor."; lista.innerHTML = ""; return; }
+    info.textContent = !c.pareados ? "Nenhum Mac vinculado ainda."
+      : c.sessao ? "Kora conectada no computador."
+      : c.online ? "App aberto, Kora não conectada agora."
+      : "App fechado no Mac.";
+    lista.innerHTML = c.aparelhos.map((a) => {
+      const cls = c.sessao && a.online ? "dot sessao" : a.online ? "dot on" : "dot";
+      const estado = c.sessao && a.online ? "conectada" : a.online ? "aberto" : "fechado";
+      return `<li><i class="${cls}"></i><span class="nome">${esc(a.nome)} <small>(${estado})</small></span>
+        <button data-pc="desvincular" data-id="${esc(a.id)}" data-confirm="Toque de novo">Desvincular</button></li>`;
+    }).join("") + (c.online ? `<li><button data-pc="sessao" data-ativa="${c.sessao ? "" : "1"}">${c.sessao ? "Desconectar" : "Conectar agora"}</button></li>` : "");
+  }
+
+  function pcMsg(texto, tipo) {
+    const el = $("pcMsg");
+    if (!el) return;
+    el.textContent = texto || "";
+    el.className = tipo || "";
+  }
+
+  async function pcPedido(url, opts) {
+    const r = await fetch(url, { headers: { "content-type": "application/json" }, ...opts });
+    let j = {};
+    try { j = await r.json(); } catch { /* sem corpo */ }
+    if (!r.ok) throw new Error(j.detail || `erro ${r.status}`);
+    return j;
+  }
+
+  function bindComputador() {
+    const form = $("pcForm");
+    if (!form) return;
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const input = $("pcCodigo");
+      const codigo = input.value.replace(/\D/g, "");
+      if (codigo.length !== 6) { pcMsg("O código tem 6 números.", "erro"); return; }
+      try {
+        const j = await pcPedido("/api/computador/vincular", { method: "POST", body: JSON.stringify({ codigo }) });
+        input.value = "";
+        pcMsg(`Vinculado: ${j.nome}. Diga “Kora, conecta no meu computador”.`, "ok");
+        log(`Computador vinculado: ${j.nome}.`);
+      } catch (err) { pcMsg(err.message, "erro"); }
+      loadComputador();
+    };
+    $("pcCodigo").oninput = (e) => {
+      const d = e.target.value.replace(/\D/g, "").slice(0, 6);
+      e.target.value = d.length > 3 ? `${d.slice(0, 3)} ${d.slice(3)}` : d;
+    };
+    $("pcLista").onclick = async (e) => {
+      const btn = e.target.closest && e.target.closest("button[data-pc]");
+      if (!btn) return;
+      if (btn.dataset.confirm && btn.dataset.armed !== "1") {
+        btn.dataset.armed = "1";
+        const label = btn.textContent;
+        btn.textContent = btn.dataset.confirm;
+        setTimeout(() => { btn.dataset.armed = ""; btn.textContent = label; }, 4000);
+        return;
+      }
+      btn.disabled = true;
+      try {
+        if (btn.dataset.pc === "desvincular") {
+          await pcPedido(`/api/computador/${encodeURIComponent(btn.dataset.id)}`, { method: "DELETE" });
+          pcMsg("Mac desvinculado.", "ok");
+        } else {
+          await pcPedido("/api/computador/sessao", { method: "POST", body: JSON.stringify({ ativa: !!btn.dataset.ativa }) });
+          pcMsg("");
+        }
+      } catch (err) { pcMsg(err.message, "erro"); }
+      loadComputador();
+    };
+  }
+
   /* ---------------------------------------------------------------- início */
   $("power").onclick = () => (S.wantOn ? powerOff() : powerOn());
   $("action").onclick = action;
@@ -1096,6 +1186,7 @@
     if (e.key === "m") toggleMute();
   });
   bindSettings();
+  bindComputador();
   $("volLabel").textContent = Math.round(settings.volume * 10);
   document.documentElement.style.setProperty("--vol", settings.volume);
   setInterval(render, 500);
@@ -1106,6 +1197,8 @@
   powerOn();                       // liga sozinha ao abrir ou recarregar
   setInterval(watchdog, 3000);
   setInterval(loadAprendizado, 60000);
+  loadComputador();
+  setInterval(loadComputador, 3000);
   window.addEventListener("online", watchdog);
   navigator.mediaDevices && navigator.mediaDevices.addEventListener &&
     navigator.mediaDevices.addEventListener("devicechange", () => setTimeout(watchdog, 500));

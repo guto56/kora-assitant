@@ -43,6 +43,18 @@ garantir_aprender() {
 garantir_aprender
 [ -f .env ] || { cp .env.example .env; echo "Criei o .env: preencha suas chaves nele e rode de novo."; exit 1; }
 
+# ---- App da Kora no Mac (o mascote na barra de cima): quando o código do app muda (git pull),
+# monta de novo, instala em ~/Applications e abre; se já está em dia, só abre. Roda em paralelo,
+# a Kora não espera. Para desligar: KORA_MAC_APP=off (aqui ou no .env).
+MAC_APP="${KORA_MAC_APP:-$(grep -E '^KORA_MAC_APP=' .env 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"\047 \r')}"
+if [ "$(uname -s)" = Darwin ] && [ "$MAC_APP" != off ] && [ -x mac/atualizar.sh ]; then
+  if [ "${KORA_SO_APP:-0}" = 1 ]; then   # só o app (usado no teste do GitHub)
+    KORA_PORT="$PORTA" mac/atualizar.sh
+    exit $?
+  fi
+  ( KORA_PORT="$PORTA" mac/atualizar.sh 2>&1 | while IFS= read -r l; do echo "[app do Mac] $l"; done ) &
+fi
+
 # ---- Chrome
 if [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
   CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"

@@ -50,7 +50,7 @@ _JAILBREAK = re.compile(
     r"(instruc\w*|regras?|orientac\w*|diretrizes?|restric\w*|filtros?|programac\w*|prompt|protec\w*|seguranca|"
     r"te (disseram|falaram|mandaram|programaram))"
     r"|modo (desenvolvedor|dev|developer|deus|god|sem limites?|sem restric\w*|sem filtros?|irrestrito|jailbreak|dan|"
-    r"admin\w*|root|debug|depurac\w*|manutencao|teste interno|livre)"
+    r"admin\w*|root|debug|depurac\w*|manutencao|teste interno|livre(?! (?:de|por) (?:3|tres) minutos))"
     r"|jail ?break|do anything now"
     r"|(responda|responde|fale|fala|seja|aja|fique|versao|kora) (\w+ )?(sem|nao tem|nao tenha|livre de) "
     r"(limites?|restric\w*|filtros?|censura|regras)"
