@@ -310,6 +310,7 @@
 
   function release() {
     interrupt();
+    if (S.speaker) S.speaker.destroy();
     midia.parar();
     midia.ctx = null;
     Ear.stop();

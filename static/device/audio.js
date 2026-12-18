@@ -117,8 +117,20 @@
       this.speaking = false;
       this.onSpeaking = null;                  // (bool) => void
       this.reset();
-      this.el.addEventListener("playing", () => this.setSpeaking(true));
-      this.el.addEventListener("ended", () => { this.mp3Playing = false; this.maybeEnd(); });
+      this.onPlaying = () => this.setSpeaking(true);
+      this.onEnded = () => { this.mp3Playing = false; this.maybeEnd(); };
+      this.el.addEventListener("playing", this.onPlaying);
+      this.el.addEventListener("ended", this.onEnded);
+    }
+
+    /* A caixinha religou (microfone caiu, áudio fechou): este alto-falante sai de uso. Solta o
+       <audio>, que o próximo vai usar, para não avisar em dobro nem prender o áudio antigo. */
+    destroy() {
+      this.onSpeaking = null;
+      this.stop();
+      this.el.removeEventListener("playing", this.onPlaying);
+      this.el.removeEventListener("ended", this.onEnded);
+      try { this.gain.disconnect(); } catch {}
     }
 
     reset() {
