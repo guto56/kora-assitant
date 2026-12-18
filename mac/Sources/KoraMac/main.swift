@@ -12,7 +12,11 @@ if let id = Bundle.main.bundleIdentifier {
     }
 }
 
-let delegado = AppDelegate()
-app.delegate = delegado
-app.setActivationPolicy(.accessory)
-app.run()
+// O código solto do main.swift não roda "no ator principal" para o compilador; a tela exige.
+MainActor.assumeIsolated {
+    let delegado = AppDelegate()
+    app.delegate = delegado
+    app.setActivationPolicy(.accessory)
+    app.run()
+    _ = delegado
+}
