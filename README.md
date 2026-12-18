@@ -60,8 +60,11 @@ Endereço da Kora no Orla: `KORA_SERVIDOR` ou o campo em Ajustes › Kora (padr�
 - O modo livre também liga pelo próprio Orla ("ativa o modo livre" falando com ele) e os dois ficam
   sabendo. Ele desliga com "para", Esc duas vezes no Mac, 1 minuto sem pedido ou, no máximo, 3 minutos
   depois de ligar (vale para o Orla, para a Kora e para a caixinha, que sai do modo conversa junto).
-- Com o modo livre ligado, falando direto com o Orla (⌃⌥), as ações rápidas ("rola", "volta", "nova aba",
-  "abre o Chrome") já acontecem enquanto você ainda está falando; o resto vai para a IA quando você solta.
+- Ligado pelo Orla, o modo livre não precisa de tecla: o microfone do Mac fica aberto, você só fala, e uma
+  pausa na fala manda o pedido. As ações rápidas ("rola", "volta", "nova aba", "abre o Chrome") já acontecem
+  enquanto você ainda está falando; o resto vai para a IA na pausa. Enquanto o Orla trabalha ou fala a resposta
+  ele não ouve, e volta a ouvir sozinho depois. Ligado pela Kora, quem ouve é a caixinha (modo conversa).
+  A tecla ⌃⌥ continua funcionando por cima.
 
 Mensagens do `/ws/computador` (só localhost): o app manda `oi`/`parear` com `pode: ["pedido", "livre"]`,
 `livre {ativo}` e `resposta {id, texto}`; a Kora manda `sessao`, `livre {ativo, origem}`, `pedido {id, texto}`
