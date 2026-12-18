@@ -64,7 +64,7 @@ def test_vai_para_a_web() -> None:
 
 def test_conversa_nao_vai_para_a_web() -> None:
     for t in ["o que você faz?", "qual a capital da França", "me conta uma piada", "quanto é 7 vezes 8",
-              "o que é cotação", "explica o que é inflação", "bom dia"]:
+              "o que é cotação", "explica o que é inflação", "boa tarde"]:
         assert not router.needs_web(t), t
         r = asyncio.run(router.route(t, []))
         assert r.kind == "llm", (t, r.kind)
