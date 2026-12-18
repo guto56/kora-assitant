@@ -46,7 +46,8 @@ def test_cria_lembrete_com_hora_e_daqui_a() -> None:
     limpa()
     antes = time.time()
     r = fala("Kora, daqui a 20 minutos me lembra de tirar o bolo")
-    assert r.startswith("Vou te lembrar de tirar o bolo hoje às") or r.startswith("Vou te lembrar de tirar o bolo amanhã às"), r
+    # perto da meia-noite vira "amanhã" e de 0 a 1 h é "à 0:20", "à 1:20"
+    assert __import__("re").match(r"Vou te lembrar de tirar o bolo (hoje|amanhã) (às|à) ", r), r
     item = lembretes.todos()[0]
     assert item["texto"] == "tirar o bolo"
     assert abs(item["quando"] / 1000 - (antes + 1200)) < 5

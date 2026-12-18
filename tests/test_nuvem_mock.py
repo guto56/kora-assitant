@@ -20,6 +20,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 os.environ.setdefault("KORA_DADOS", __import__("tempfile").mkdtemp(prefix="kora-teste-"))  # não mexe nos seus ajustes
 WAV = (ROOT / "tests" / "fixtures" / "fala-kora.wav").read_bytes()
+# A resposta de "que horas são" muda com o relógio: "Agora são 19:02.", "São 23 horas.", "É meio-dia."…
+HORA_FALADA = __import__("re").compile(r"^(Agora (são|é) |São \d+ horas\.|É (uma hora|meia-noite|meio-dia)\.)")
 
 
 def check(provider: str) -> None:
@@ -66,7 +68,7 @@ def check(provider: str) -> None:
         if provider == "elevenlabs":
             assert tts_req.headers["xi-api-key"] == "chave-falsa"
             assert tts_req.url.params["output_format"] == f"pcm_{config.TTS_SAMPLE_RATE}"
-            assert payload["model_id"] == config.ELEVENLABS_MODEL and payload["text"].startswith("Agora são")
+            assert payload["model_id"] == config.ELEVENLABS_MODEL and HORA_FALADA.match(payload["text"])
         else:
             assert tts_req.headers["authorization"] == "Bearer chave-falsa"
             assert payload["output_format"] == {"container": "raw", "encoding": "pcm_s16le", "sample_rate": config.TTS_SAMPLE_RATE}
@@ -98,7 +100,7 @@ def check(provider: str) -> None:
         events = [json.loads(x) for x in r.text.splitlines() if x.strip()]
         kinds = [e["t"] for e in events]
         assert "nowake" not in kinds and "audio" in kinds, kinds
-        assert next(e for e in events if e["t"] == "sent")["d"].startswith("Agora são"), events
+        assert HORA_FALADA.match(next(e for e in events if e["t"] == "sent")["d"]), events
         # a nuvem comeu o "Kora" (log de 18/12, 22:24): com o modelo folgado acima do limiar, responde
         transcript["text"] = "Me lembra daqui a 10 segundos de lavar a louça."
         r = await client.post("/api/kora/voz", json={**body, "wake_score": 0.84, "wake_threshold": 0.7})
