@@ -161,8 +161,9 @@ def servidor() -> None:
            f"disparo do modelo guardado com rótulo e momento ({ex and ex[0]['rotulo']})")
 
         transcript["text"] = "a gente vai no mercado amanhã"
-        r = await c.post("/api/kora/voz", json=body)
-        ok('"nowake"' in r.text, "falso disparo continua ignorado na resposta")
+        # nota perto do limiar: a nuvem confere o "Kora" no texto (com folga, confia no modelo)
+        r = await c.post("/api/kora/voz", json={**body, "wake_score": 0.72, "wake_threshold": 0.7})
+        ok('"nowake"' in r.text, "falso disparo perto do limiar continua ignorado na resposta")
         await asyncio.sleep(0.3)
         ok(sorted(m["rotulo"] for m in aprender.exemplos()) == ["nao", "provavel"], "falso disparo guardado como negativo")
 

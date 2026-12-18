@@ -73,7 +73,7 @@ _WAKE_COMMON = {"cara", "hora", "horas", "ora", "agora", "cola", "nora", "coro",
 # Como a transcrição costuma escrever "Kora" dito de verdade (o log do teste: "Agora? Que horas são?",
 # "Cara, que dia é hoje?"). Só valem logo depois de o modelo disparar, como primeira palavra.
 _WAKE_SOUNDALIKE_RARE = {"cora", "corra", "korra", "gora", "kola", "coura", "koura", "quora", "kora"}
-_WAKE_SOUNDALIKE_COMMON = {"agora", "cara", "hora", "ora", "cola"}   # palavras comuns: exigem pausa depois
+_WAKE_SOUNDALIKE_COMMON = {"agora", "cara", "hora", "ora", "cola", "coral"}   # palavras comuns: exigem pausa depois
 _WAKE_FILLERS = {"ei", "ey", "hey", "oi", "ok", "okay", "e", "ah", "o", "alo", "ola", "psiu", "opa"}
 
 

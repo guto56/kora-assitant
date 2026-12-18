@@ -24,7 +24,8 @@
   const ARM_MS = 6000;          // "Kora" sozinho: espera o comando por 6 s
   const FOLLOW_UP_MS = 6000;    // depois de uma pergunta da Kora, responde sem dizer "Kora"
   const MAX_CAPTURE_MS = 28000; // a nuvem aceita até 30 s
-  const ONLY_WAKE_MS = 1300;    // fala curta sem nada depois de "Kora" = só chamou
+  const ONLY_WAKE_MS = 1300;
+  const WAKE_PREROLL_MS = 2000;  // áudio antes do disparo do modelo que vai junto para a nuvem    // fala curta sem nada depois de "Kora" = só chamou
   const ORT_DIST = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
   const WAKE_COOLDOWN_MS = 2000; // depois de acordar, o modelo fica surdo por 2 s
   const WAKE_NEEDS_SPEECH = Math.round(1500 / 32);   // só vale se o VAD ouviu voz nos últimos 1,5 s
@@ -394,7 +395,9 @@
     if (S.capture && S.capture.verify) return;            // já está gravando um pedido com "Kora"
     S.wakeQuietUntil = Date.now() + WAKE_COOLDOWN_MS;
     S.lastWakeAt = Date.now();
-    onWake("m" + i, "", `modelo, ${Math.round(score * 100)}%`, { score, i, at: Date.now() });
+    const lv = KoraWakeModel.SENSITIVITY[settings.sensitivity] || KoraWakeModel.SENSITIVITY.media;
+    const threshold = Math.min(0.98, lv.threshold + extra);
+    onWake("m" + i, "", `modelo, ${Math.round(score * 100)}%`, { score, i, at: Date.now(), threshold });
   }
 
   /* ---------------------------------------------------------------- VAD, quadro a quadro */
@@ -555,12 +558,18 @@
     fetch("/api/warm", { method: "POST" }).catch(() => {});
     S.armedUntil = 0; S.followUpUntil = 0;
     const recent = S.lastSeg && Date.now() - S.lastSeg.at < 1500;
+    // o modelo acorda no fim do "Kora": garante 2 s de áudio antes desse ponto, mesmo que o VAD
+    // tenha começado a fala depois (um "Kora" curto às vezes nem vira fala para o VAD)
+    const pre = meta ? Math.max(0, meta.i - Math.round(WAKE_PREROLL_MS / FRAME_MS)) : Infinity;
     if (S.seg.active) {
-      startCapture(S.seg.start, cmd, false, key, meta); // ainda falando: o VAD termina a captura
+      startCapture(Math.min(S.seg.start, pre), cmd, false, key, meta); // ainda falando: o VAD termina a captura
     } else if (recent) {
       // o reconhecimento chegou depois do VAD: a fala já terminou
       if (norm(cmd)) { startCapture(S.lastSeg.start, cmd, false, key, meta); finish(S.lastSeg); }
-      else if (String(key).startsWith("m")) arm(captureFrames(S.lastSeg.start, S.lastSeg.end), withFrom(meta, S.lastSeg.start));
+      else if (String(key).startsWith("m")) {
+        const from = Math.min(S.lastSeg.start, pre);
+        arm(captureFrames(from, S.lastSeg.end), withFrom(meta, from));
+      }
       else arm();
     } else {
       // reconheceu sem o VAD ter visto fala (voz muito baixa): grava os últimos 3 s
@@ -665,6 +674,7 @@
     const out = { aprender: settings.aprender !== "off" };
     if (!m) return out;
     out.wake_score = Math.round(m.score * 1000) / 1000;
+    if (m.threshold != null) out.wake_threshold = Math.round(m.threshold * 1000) / 1000;
     // segundos, no áudio enviado, em que o modelo acordou (o "Kora" sozinho vem na frente, se houver)
     const first = c.wakeAudio ? m.from : kept.length ? kept[0].i : c.from;
     if (m.i >= first) out.wake_at = Math.round(((m.i - first + 1) * FRAME_MS) / 10) / 100;

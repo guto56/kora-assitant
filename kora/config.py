@@ -72,6 +72,9 @@ def _pick_stt() -> str:
 TTS = _pick_tts()
 STT = _pick_stt()
 KORA_TZ = _env("KORA_TZ", "America/Cuiaba")
+# Wake word: acima de limiar + margem a nuvem confia no modelo; perto do limiar confere "Kora" no texto
+WAKE_MARGEM = float(_env("KORA_WAKE_MARGEM", "0.03"))
+WAKE_LIMIAR_PADRAO = 0.7   # limiar da sensibilidade média, quando a caixinha não manda o dela
 
 # Pesquisa na web pelo próprio OpenRouter (plugin "web"): usa a mesma OPENROUTER_API_KEY.
 # exa (padrão): US$0,007 por pesquisa, modo fast (~450 ms); instant (~250 ms) é mais rápido e raso.
