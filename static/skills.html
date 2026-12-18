@@ -81,6 +81,7 @@
   function situacao(s) {
     if (!s.ativa) return ["desativada", "Desativada"];
     if (s.conta && s.disponivel === false) return ["indisponivel", "Indisponível"];
+    if (s.conta === "aparelho" && !s.conectada) return ["conectar", "Não encontrado"];
     if (s.conectada === false || (s.status && s.status.pronta === false)) return ["conectar", s.conectada === false ? "Precisa conectar conta" : "Precisa de ajuste"];
     return ["ativa", "Ativa"];
   }
@@ -119,7 +120,14 @@
   function cartao(s) {
     const [cls, txt] = situacao(s);
     let contaBox = "";
-    if (s.conta === "oauth") {
+    if (s.conta === "aparelho") {   // aparelho da rede (ar Gree): Procurar acha sozinho; o IP é só se não achar
+      const c = s.conta_campo;
+      contaBox = `<div class="contabox">${s.conectada && s.conta_nome ? `<p class="conta">Conectado: <b>${esc(s.conta_nome)}</b></p>` : ""}
+          ${c ? `<label for="${esc(s.id)}-conta">${esc(c.rotulo)}
+            <input type="text" autocomplete="off" inputmode="decimal" id="${esc(s.id)}-conta" data-conta-campo="${esc(c.id)}" placeholder="${esc(c.placeholder || "")}"></label>` : ""}
+          <div class="botoes"><button class="b prim" data-acao="conectar">Procurar</button>
+            ${s.conectada && !String(s.conta_nome || "").startsWith("Home Assistant") ? `<button class="b perigo" data-acao="desconectar">Esquecer</button>` : ""}</div></div>`;
+    } else if (s.conta === "oauth") {
       if (s.disponivel === false) {
         contaBox = `<div class="botoes"><button class="b" disabled>Indisponível</button></div>`;
       } else if (s.conectada) {
@@ -189,13 +197,16 @@
       if (acao === "conectar") {
         const extra = {};
         card.querySelectorAll("[data-conta-campo]").forEach((i) => { extra[i.dataset.contaCampo] = i.value.trim(); });
-        const { url } = await api(`/api/skills/${card.id}/conectar`, extra);
+        if (card.querySelector("[data-acao=conectar]").textContent === "Procurar") aviso(card, "Procurando na rede…");
+        const { url, skill, mensagem } = await api(`/api/skills/${card.id}/conectar`, extra);
+        if (skill) { trocar(skill); aviso(document.getElementById(card.id), mensagem || "Pronto."); return; }
         aviso(card, "Abrindo o login…");
         window.location.href = url;   // entra, autoriza e volta para cá já conectada
         return;
       } else {
+        const antes = skills.find((s) => s.id === card.id);
         trocar(await api(`/api/skills/${card.id}/desconectar`, {}));
-        aviso(document.getElementById(card.id), "Desconectado.");
+        aviso(document.getElementById(card.id), antes && antes.conta === "aparelho" ? "Esquecido." : "Desconectado.");
       }
     } catch (err) { aviso(card, err.message, true); }
     e.target.disabled = false;

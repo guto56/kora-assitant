@@ -722,6 +722,8 @@ async def skills_conectar(skill_id: str, request: Request):
         url = await s.conectar(_base_local(request), extra if isinstance(extra, dict) else {})
     except Exception as exc:
         raise HTTPException(400, str(exc)) from None
+    if s.conta == "aparelho":   # aparelho da rede (ar Gree): não tem login, volta o cartão já atualizado
+        return {"mensagem": url, "skill": s.para_menu()}
     return {"url": url}
 
 
