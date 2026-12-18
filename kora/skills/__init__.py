@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -140,6 +141,15 @@ class Skill:
                 "conectada": self.conectada()}
 
 
+def restaura(trecho: str, original: str) -> str:
+    """Devolve os acentos a um trecho tirado do texto normalizado: 'comprar pao' -> 'comprar pão',
+    pegando cada palavra como a pessoa falou."""
+    mapa: dict[str, str] = {}
+    for w in re.findall(r"[^\W_]+", original.lower()):
+        mapa.setdefault(norm(w), w)
+    return " ".join(mapa.get(w, w) for w in trecho.split())
+
+
 # ---------------------------------------------------------------- guardar
 _cache: dict[str, Any] | None = None
 
@@ -241,8 +251,8 @@ async def iniciar() -> None:
 
 
 def carregar() -> None:
-    from . import casa, clima, comandos, conversa, hora, pesquisa, timers
-    for mod in (comandos, timers, clima, hora, casa, pesquisa, conversa):
+    from . import casa, clima, comandos, conversa, hora, lembretes, listas, pesquisa, timers
+    for mod in (comandos, timers, lembretes, listas, clima, hora, casa, pesquisa, conversa):
         registrar(mod.SKILL)
 
 
