@@ -54,10 +54,10 @@ def test_hora_e_data_locais() -> None:
 
 
 def test_vai_para_a_web() -> None:
-    for t in ["qual é o valor do Bitcoin atualmente?", "quanto tá o dólar", "vai chover amanhã em Cuiabá",
-              "qual a previsão do tempo pra hoje", "quem ganhou o jogo do Flamengo", "últimas notícias",
-              "que horas são em Tóquio", "quanto custa um iPhone 17", "pesquisa o preço da gasolina",
-              "a farmácia tá aberta agora", "qual a temperatura agora"]:
+    # Clima não vem mais da web: a skill Clima responde pelo Open-Meteo (tests/test_skills.py).
+    for t in ["qual é o valor do Bitcoin atualmente?", "quanto tá o dólar", "quem ganhou o jogo do Flamengo",
+              "últimas notícias", "que horas são em Tóquio", "quanto custa um iPhone 17",
+              "pesquisa o preço da gasolina", "a farmácia tá aberta agora"]:
         assert router.needs_web(t), t
         assert asyncio.run(router.route(t, [])).kind == "web", t
 

@@ -49,6 +49,7 @@ mudar os ajustes e conectar ou desconectar contas.
 | --- | --- | --- |
 | Comandos rápidos | "Kora, para", "mais alto", "mais baixo", "volume 5", "repete" | nada, responde na hora |
 | Timers e alarmes | "timer do arroz de 15 minutos", "quanto falta no timer?", "cancela o timer", "alarme às 6 e meia" | nada: contam e tocam na caixinha, sem internet, e continuam depois de recarregar a página |
+| Clima | "como tá o tempo?", "vai chover amanhã?", "quantos graus em São Paulo?" | nada: Open-Meteo, grátis e sem conta. Cidade padrão Cuiabá, muda no menu ou em `KORA_CIDADE` |
 | Hora e data | "que horas são?", "que dia é hoje?" | nada |
 | Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | endereço e token do Home Assistant (passo a passo abaixo) |
 | Pesquisa na web | "quanto tá o dólar?" | `OPENROUTER_API_KEY` |
@@ -102,10 +103,10 @@ Quando você pede para explicar, passo a passo, receita ou "fala mais", ela resp
 
 A Kora não chuta. Cada pergunta passa por um roteador (`kora/router.py`) antes do modelo:
 
-1. **Skills** (`kora/skills/`): hora, timers, comandos rápidos, casa… respondidas no próprio
-   servidor, sem IA. Zero custo.
+1. **Skills** (`kora/skills/`): hora, timers, comandos rápidos, clima, casa… respondidas no próprio
+   servidor, sem IA. O clima vem do Open-Meteo; se ele não responder, ela diz que não conseguiu.
 2. **Casa**: comandos claros vão direto para o Home Assistant (skill Casa).
-3. **Coisas que mudam** (preço, cotação, clima, notícia, resultado de jogo, "atualmente"...):
+3. **Coisas que mudam** (preço, cotação, notícia, resultado de jogo, "atualmente"...):
    o modelo responde na mesma chamada com a **pesquisa na web do OpenRouter** ligada
    (motor Exa, modo fast, 3 resultados, US$0,007 por pesquisa) e só com o que achou.
 4. **O resto**: o modelo conversa, recebe a hora certa em toda chamada e tem a ferramenta
@@ -149,6 +150,7 @@ python tests/test_wake_check.py
 python tests/test_resposta.py
 python tests/test_sem_inventar.py
 python tests/test_skills.py     # skills, menu, timers, comandos, casa e modo conversa
+python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)
 node tests/timers.test.js       # timers da caixinha: vários ao mesmo tempo, sobrevivem a recarregar
 python tests/test_nuvem_mock.py
 python tests/test_aprender.py   # rótulo automático, guardar/apagar, agenda e decisão de troca
