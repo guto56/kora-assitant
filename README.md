@@ -238,6 +238,20 @@ Com as duas chaves de voz, `KORA_TTS_PROVIDER=elevenlabs` ou `cartesia` escolhe 
 
 ## Testes
 
+Tudo de uma vez (Python e JS), sem chave e sem internet:
+
+```bash
+tests/rodar.sh            # todos os testes
+tests/rodar.sh clima      # só os que têm "clima" no nome
+```
+
+Ele usa o pytest se estiver instalado (`.venv/bin/pip install pytest`), e cada arquivo roda no seu
+próprio processo, como abaixo; sem pytest, roda um por um do mesmo jeito. Também dá para chamar o
+pytest direto: `.venv/bin/python -m pytest tests`. No GitHub, os mesmos testes rodam sozinhos a cada
+push e pull request para a main (`.github/workflows/testes.yml`).
+
+Um arquivo de cada vez:
+
 ```bash
 node tests/wake.test.js
 node tests/vad.test.js     # o Silero só roda se o onnxruntime-node estiver instalado
