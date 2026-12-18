@@ -112,6 +112,37 @@ def unidade() -> None:
 
     ok(aprender.apagar_tudo() == 3 and aprender.exemplos() == [], "apagar tudo")
 
+    # ---- faltou uma peça (numpy) no treino: a tela nunca mostra comando e tenta de novo sozinha
+    velho_txt = {"quando": "2026-12-17T22:18:00", "trocou": False,
+                 "resultado": "falta instalar numpy (pip install -r wakeword/requirements-aprender.txt)"}
+    aprender.ESTADO.write_text(json.dumps({"historico": [velho_txt]}))
+    u = aprender.resumo()["ultimo_treino"]
+    ok("pip" not in u["resultado"] and "instalar" not in u["resultado"], f"resumo sem comando de pip ({u['resultado']})")
+    ok(u["resultado"] == aprender.FALTA_PRONTA, "peça já existe: mostra que está preparando")
+    dep = aprender.dependencias_ok
+    aprender.dependencias_ok = lambda: False
+    ok(aprender.resumo()["ultimo_treino"]["resultado"] == aprender.FALTA_AINDA, "peça ainda falta: vai tentar de novo")
+    ok(not aprender.tentar_de_novo_falta(velho_txt, 0), "sem a peça não tenta treinar")
+    aprender.dependencias_ok = dep
+    ok(aprender.tentar_de_novo_falta(velho_txt, 0), "a peça apareceu: tenta treinar de novo sem esperar a madrugada")
+    ok(not aprender.tentar_de_novo_falta(velho_txt, time.time()), "mas espera a caixinha ficar parada")
+    aprender._tentou_falta = velho_txt["quando"]
+    ok(not aprender.tentar_de_novo_falta(velho_txt, 0), "uma tentativa por falha (sem laço)")
+    aprender._tentou_falta = None
+    ok(not aprender.tentar_de_novo_falta({"quando": "x", "trocou": False, "resultado": "mantive o modelo: pior"}, 0),
+       "outros resultados não disparam treino extra")
+    novo_txt = {"quando": "2026-12-18T01:00:00", "trocou": False, "falta": "numpy", "resultado": "qualquer"}
+    ok(aprender.tentar_de_novo_falta(novo_txt, 0), "o formato novo (campo falta) também tenta de novo")
+    aprender.ESTADO.write_text(json.dumps({"historico": []}))
+    with tempfile.TemporaryDirectory() as td:   # o script de treino sem numpy: registra a falta, sem comando
+        cod = ("import sys; sys.modules['numpy'] = None; sys.argv = ['aprender.py', 'treinar']; "
+               f"sys.path.insert(0, {str(ROOT / 'wakeword')!r}); import aprender; sys.exit(aprender.main())")
+        r = subprocess.run([sys.executable, "-c", cod], env=dict(os.environ, KORA_DADOS_APRENDER=td),
+                           capture_output=True, text=True)
+        h = json.loads((Path(td) / "modelo" / "estado.json").read_text())["historico"][-1]
+        ok(r.returncode == 1 and h.get("falta") == "numpy" and "pip" not in h["resultado"],
+           f"treino sem numpy guarda a falta sem comando ({h.get('resultado')})")
+
     # ---- nota alta sem "Kora" no texto: dúvida, e vira acerto se a conversa continuar
     louca = "Me lembra daqui a 10 segundos de lavar a louça."
     m = aprender.registrar_disparo(wav_bytes(2.0), louca, 0.84, 2.0, None, 0.7)

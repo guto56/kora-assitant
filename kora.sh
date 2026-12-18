@@ -19,16 +19,25 @@ REQ_HASH="$(cksum requirements.txt | cut -d' ' -f1)"
 if [ "$(cat .venv/.kora-req 2>/dev/null)" != "$REQ_HASH" ]; then
   .venv/bin/pip install -q -r requirements.txt && echo "$REQ_HASH" > .venv/.kora-req
 fi
-# Para a Kora aprender o "Kora" com o uso (retreino de madrugada). Se falhar, a Kora funciona igual,
-# só não retreina; tenta de novo na próxima vez.
-APR_HASH="$(cksum wakeword/requirements-aprender.txt | cut -d' ' -f1)"
-if [ "$(cat .venv/.kora-aprender 2>/dev/null)" != "$APR_HASH" ]; then
-  if .venv/bin/pip install -q -r wakeword/requirements-aprender.txt; then
-    echo "$APR_HASH" > .venv/.kora-aprender
-  else
-    echo "Aviso: não consegui instalar o que o retreino do “Kora” precisa. A Kora funciona, só não aprende sozinha ainda."
+# Para a Kora aprender o "Kora" com o uso (retreino de madrugada) ela precisa do numpy no .venv.
+# Confere toda vez que liga (e antes de religar o servidor), não só quando o arquivo muda: se uma
+# instalação antiga falhou no meio, esta refaz sozinha. Se falhar, a Kora funciona igual, só não
+# retreina; o servidor tenta treinar de novo sozinho quando a peça aparecer.
+garantir_aprender() {
+  local h
+  h="$(cksum wakeword/requirements-aprender.txt | cut -d' ' -f1)"
+  if [ "$(cat .venv/.kora-aprender 2>/dev/null)" = "$h" ] && .venv/bin/python -c "import numpy" 2>/dev/null; then
+    return 0
   fi
-fi
+  echo "Preparando o aprendizado do “Kora”…"
+  if .venv/bin/python -m pip install -q --disable-pip-version-check -r wakeword/requirements-aprender.txt && .venv/bin/python -c "import numpy" 2>/dev/null; then
+    echo "$h" > .venv/.kora-aprender
+  else
+    rm -f .venv/.kora-aprender
+    echo "Aviso: não consegui preparar o aprendizado do “Kora” agora (sem internet?). A Kora funciona igual e eu tento de novo na próxima vez."
+  fi
+}
+garantir_aprender
 [ -f .env ] || { cp .env.example .env; echo "Criei o .env: preencha suas chaves nele e rode de novo."; exit 1; }
 
 # ---- Chrome
@@ -52,6 +61,7 @@ trap parar INT TERM
 # ---- servidor: religa sozinho se cair
 (
   while true; do
+    garantir_aprender
     .venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port "$PORTA"
     echo "O servidor caiu. Religando em 2 segundos…"
     sleep 2
