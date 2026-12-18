@@ -115,13 +115,15 @@
   const timers = new Timers({ onChange: () => renderTimers() });
   if (timers.missed.length) setTimeout(() => log(`Enquanto a página estava fechada acabou: ${timers.missed.map(Timers.label).join(", ")}.`), 0);
 
+  let timersHtml = null;
   function renderTimers() {
     const el = $("timers");
     if (!el) return;
     const now = Date.now();
-    el.innerHTML = timers.items.map((i) => `<li class="${i.fim <= now ? "tocando" : ""}">${esc(Timers.label(i))}` +
+    const html = timers.items.map((i) => `<li class="${i.fim <= now ? "tocando" : ""}">${esc(Timers.label(i))}` +
       `<b>${i.fim <= now ? "tocando" : i.alarme ? new Date(i.fim).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : Timers.left(i, now)}</b>` +
       `<button data-id="${esc(i.id)}" title="Cancelar">×</button></li>`).join("");
+    if (timersHtml !== html) { el.innerHTML = html; timersHtml = html; }   // roda a cada 0,5 s: só se mudou
   }
 
   let lastRing = 0;
@@ -399,8 +401,7 @@
   }
 
   function onWakeScore(score, i) {
-    const bar = $("wakeBar");
-    if (bar) bar.style.width = Math.round(score * 100) + "%";
+    setBar("wakeBar", Math.round(score * 100));
     S.wakeScores.push({ i, s: score });
     if (S.wakeScores.length > 150) S.wakeScores.shift();
     if (S.muted || !S.on) return;
@@ -445,10 +446,19 @@
     }
   }
 
+  // As barrinhas mudam ~30 vezes por segundo: só mexe na tela quando o valor muda de verdade.
+  const bars = {};
+  function setBar(id, pct) {
+    if (bars[id] === pct) return;
+    bars[id] = pct;
+    const el = $(id);
+    if (el) el.style.width = pct + "%";
+  }
   function meter(p) {
-    $("vadBar").style.width = Math.round(p * 100) + "%";
-    $("vadBar").classList.toggle("speech", !!(S.seg && S.seg.active));
-    $("micBar").style.width = Math.min(100, Math.round(Math.sqrt(S.mic ? S.mic.level : 0) * 220)) + "%";
+    setBar("vadBar", Math.round(p * 100));
+    const speech = !!(S.seg && S.seg.active);
+    if (bars.speech !== speech) { bars.speech = speech; $("vadBar").classList.toggle("speech", speech); }
+    setBar("micBar", Math.min(100, Math.round(Math.sqrt(S.mic ? S.mic.level : 0) * 220)));
   }
 
   function onSpeechStart(ev) {

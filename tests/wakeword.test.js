@@ -58,6 +58,38 @@ function readWav(file) {
       for (let i = 0; i < n; i++) maxDiff = Math.max(maxDiff, Math.abs(js[i] - r.notas[i]));
       check(n >= r.notas.length - 1 && maxDiff < 1e-3, `${file}: mesmas notas do Python`, `(${n} notas, maior diferença ${maxDiff.toExponential(2)}, maior nota ${Math.max(...js).toFixed(3)})`);
     }
+    // economia no silêncio: depois de segundos de sala quieta (com e sem ruído de fundo), o "Kora"
+    // tem que dar as mesmas notas de quando tudo é calculado, e o silêncio tem que poupar embeddings
+    for (const file of ["so-kora.wav", "fala-kora.wav"]) {
+      for (const ruido of [0, 0.002, 0.0035]) {
+        const pcm = readWav(path.join(__dirname, "fixtures", file));
+        const pre = 5 * 16000;
+        const all = new Float32Array(pre + pcm.length + 16000);
+        let seed = 7;
+        const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) - 0.5;
+        for (let i = 0; i < all.length; i++) all[i] = rnd() * ruido * Math.sqrt(12);   // ruído com esse RMS
+        for (let i = 0; i < pcm.length; i++) all[pre + i] += pcm[i];
+        const run = async (gate) => {
+          wm.reset(); wm.gate = gate;
+          const out = [];
+          for (let i = 0; i + 512 <= all.length; i += 512) {
+            for (const s of await wm.push(all.subarray(i, i + 512))) out.push({ s, quiet: wm.quiet });
+          }
+          return { out, saved: wm.saved };
+        };
+        const full = await run(false), eco = await run(true);
+        let maxDiff = 0;
+        for (let i = 0; i < full.out.length; i++) {
+          if (eco.out[i].quiet < 12) maxDiff = Math.max(maxDiff, Math.abs(full.out[i].s - eco.out[i].s));
+        }
+        const peak = (r) => Math.max(...r.out.map((o) => o.s));
+        check(maxDiff === 0 && peak(full) === peak(eco) && eco.saved > 20,
+              `${file} depois de 5 s quietos (ruído ${ruido}): mesmas notas com a economia no silêncio`,
+              `(maior diferença ${maxDiff}, nota máxima ${peak(eco).toFixed(3)}, ${eco.saved} embeddings poupados)`);
+      }
+    }
+    wm.gate = true;
+
     // modelo aprendido com o uso: se o endereço falhar, usa o kora.onnx da pasta; a troca a quente funciona
     const fb = await W.WakeModel.create(ort, models, {}, models + "nao-existe.onnx");
     check(!!fb.sCls, "endereço do modelo aprendido falhou: usa o kora.onnx original");
