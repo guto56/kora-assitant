@@ -261,7 +261,7 @@ async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint:
     try:
         if wav is not None:
             heard = await hear(wav, hint, emit, timings)
-            if wake_check and not wake_at_start(heard):
+            if wake_check and not wake_at_start(heard, after_trigger=True):
                 raise _NoWake(heard)
             # "Kora, acende a luz" -> "acende a luz"; só "Kora" -> pede de novo
             req.text = strip_wake(heard)
