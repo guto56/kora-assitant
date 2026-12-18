@@ -279,6 +279,9 @@ def carregar() -> None:
     from . import contas, datas, sorteios   # skills tipo Alexa calculadas aqui (sem internet)
     for mod in (contas, datas, sorteios):
         registrar(mod.SKILL)
+    from . import aparelhos, tuya   # Matter e conta Tuya (menu Skills > Aparelhos da casa)
+    registrar(aparelhos.SKILL)
+    registrar(tuya.SKILL)
 
 
 carregar()

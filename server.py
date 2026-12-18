@@ -36,6 +36,7 @@ from kora import aprender, config, llm, protecao, router, seguranca, skills, stt
 from kora.integrations import homeassistant, mcp_bridge, webhooks
 from kora.integrations.homeassistant import ha
 from kora.skills import lembretes
+from kora.aparelhos import rotas as aparelhos_casa
 from kora.registry import registry
 from kora.text import SentenceSplitter, clean_for_speech, strip_wake, wake_at_start
 
@@ -54,6 +55,7 @@ async def lifespan(_app: FastAPI):
     router.register_builtin()
     homeassistant.register()
     await skills.iniciar()  # aplica o que foi salvo no menu Skills (ex.: Home Assistant)
+    aparelhos_casa.iniciar()  # liga o Matter e o motor de marcas, se já foram usados (em segundo plano)
     webhooks.register()
     await mcp_bridge.start()
     log.info("model=%s fallbacks=%s reasoning=%s tools=%s", config.OPENROUTER_MODEL,
@@ -66,6 +68,7 @@ async def lifespan(_app: FastAPI):
     for w in warmers:
         w.cancel()
     await mcp_bridge.stop()
+    await aparelhos_casa.parar()
     await llm.http.aclose()
     await tts.http.aclose()
 
@@ -651,7 +654,7 @@ class GuardaSkills:
         self.app = app_
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope["path"].startswith(("/api/skills", "/skills", "/oauth/")):
+        if scope["type"] == "http" and scope["path"].startswith(("/api/skills", "/skills", "/oauth/", "/api/aparelhos")):
             from urllib.parse import urlsplit
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
             origin = headers.get("origin", "")
@@ -743,10 +746,16 @@ async def oauth_volta(skill_id: str, request: Request, code: str = "", state: st
         q = {"erro": "Login cancelado."}
     else:
         try:
-            await s.callback(code, state, _base_local(request))
+            import inspect
+            extra = {"params": dict(request.query_params)} if "params" in inspect.signature(s.callback).parameters else {}
+            await s.callback(code, state, _base_local(request), **extra)
             q = {"ok": s.id}
         except Exception as exc:
             log.warning("oauth %s: %s", skill_id, exc)
             q = {"erro": f"Não deu para conectar: {exc}"}
     from urllib.parse import urlencode
     return RedirectResponse(f"/skills?{urlencode(q)}#{s.id}", status_code=303)
+
+
+# Aparelhos da casa (Matter, conta Tuya, marcas pelo motor, Buscar dispositivos): kora/aparelhos/rotas.py
+app.include_router(aparelhos_casa.rotas)

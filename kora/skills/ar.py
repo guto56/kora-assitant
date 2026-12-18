@@ -189,6 +189,15 @@ def _gravar(**mudancas: Any) -> None:
     dados.gravar(ARQUIVO, d)
 
 
+def _ar_de_outro_jeito() -> bool:
+    """Tem um ar pareado por Matter ou pela conta Tuya (skill Aparelhos)?"""
+    try:
+        from ..aparelhos import todos
+        return any(d.tipo == "ar" for d in todos())
+    except Exception:
+        return False
+
+
 def _aparelho() -> gree.Aparelho | None:
     a = _ler().get("aparelho")
     return gree.Aparelho.de_dict(a) if isinstance(a, dict) else None
@@ -395,8 +404,8 @@ class ArCondicionado(Skill):
         async with self._lock:
             caminho = await self._caminho()
             if caminho is None:
-                if ha.enabled:
-                    return None   # deixa a skill Casa tentar com o Home Assistant
+                if ha.enabled or _ar_de_outro_jeito():
+                    return None   # deixa a skill Casa (Home Assistant) ou a de Aparelhos (Matter/Tuya) tentar
                 return Resposta(NAO_ACHEI)
             self._ultimo = time.monotonic()
             try:

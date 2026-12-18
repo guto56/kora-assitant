@@ -62,6 +62,8 @@ mudar os ajustes e conectar ou desconectar contas.
 | Sorteios e brincadeiras | "cara ou coroa", "rola um dado", "escolhe um número de 1 a 100", "sorteia entre João, Maria e Pedro", "pedra, papel e tesoura" | nada |
 | Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | o endereço da casa e o botão **Conectar** (login do próprio Home Assistant) |
 | Ar-condicionado (Gree) | "liga o ar", "ar em 22 graus", "deixa o ar mais frio", "modo seco", "ventilação do ar no máximo", "liga o swing do ar", "desliga o ar daqui a 1 hora", "como está o ar?" | nada: a Kora acha o ar Gree sozinha no mesmo Wi-Fi e controla pela rede local, sem conta e sem nuvem. Sem Gree, usa o ar do Home Assistant |
+| Aparelhos (Matter e Smart Life) | "acende a luz do quarto", "luz da sala em 30%", "ar do quarto do pai em 23 graus", "a tomada da cafeteira está ligada?" | parear o aparelho ou conectar a conta em **Aparelhos da casa**, no topo do menu |
+| Smart Life / Tuya | os mesmos comandos de cima, para os aparelhos da conta | botão **Conectar conta** (o dono da Kora cadastra a chave da Tuya uma vez) |
 | Pesquisa na web | "quanto tá o dólar?" | `OPENROUTER_API_KEY` |
 | Modo conversa | "Kora, modo conversa" liga uma conversa livre: você fala à vontade sem dizer "Kora" por até 3 minutos (anel rosa e o tempo que falta na tela). "Encerra a conversa", "chega de conversa" ou "para" desliga | nada |
 
@@ -144,6 +146,62 @@ app Gree+ / EWPE Smart usa dentro de casa). Na primeira vez ela procura sozinha;
 
 Funciona com o firmware antigo e com o novo (criptografia diferente), sem instalar nada a mais.
 Se o ar estiver no Home Assistant em vez disso, a skill usa a entidade `climate` de lá.
+
+### Aparelhos da casa (Matter, Smart Life e outras marcas)
+
+No topo do menu Skills fica **Aparelhos da casa**: um cartão por marca, com ícone, uma busca (digite
+"Gree", "Samsung", "lâmpada"…) e o botão **Ativar**. Para quem usa é sempre o mesmo jeito; por baixo
+são três caminhos:
+
+1. **Matter**: no cartão Matter, **Escanear QR code** (a câmera do navegador lê o código da caixa) ou
+   digite os 11 números, e **Parear**. A Kora vira a "central" do aparelho, sem conta e sem nuvem.
+   Se o aparelho já está em outro app (Google Home, Alexa, SmartThings, app da marca), use a opção
+   "compartilhar com outro app" dele e traga o código novo. Aparelho novo de fábrica precisa entrar no
+   Wi-Fi: configure antes no app da marca ou, com Bluetooth no computador (`KORA_MATTER_BLUETOOTH=1`),
+   a Kora mesma passa o Wi-Fi. Precisa do **Node 22.13 ou mais novo** (`brew install node`); o
+   servidor Matter (matter.js, código aberto) é baixado na primeira vez, sozinho.
+2. **Smart Life / Tuya**: **Conectar conta** e entre com a conta do app Smart Life ou Tuya Smart. A
+   Kora vê todos os aparelhos dessa conta, **inclusive os de outra casa** (ex.: o ar do quarto do pai,
+   em outro endereço). Aparelho novo é adicionado no app Smart Life, como sempre, e aparece na Kora em
+   até 30 segundos (ou no botão Atualizar do cartão). Muitas marcas vendidas no Brasil usam a Tuya por
+   dentro (Positivo Casa Inteligente, Intelbras Izy, Ekaza, Nova Digital…).
+3. **Outras marcas** (Philips Hue, Google Cast, Samsung TV, LG TV, TP-Link, Xiaomi, Shelly, Sonos e
+   centenas de outras): na primeira vez que alguém ativa uma delas, a Kora baixa o complemento de casa
+   inteligente (uns 650 MB, uma vez só, em `.kora/motor`) e mostra a tela de configuração da marca no
+   próprio cartão, em português. Por baixo é um Home Assistant só da Kora, ligado apenas neste
+   computador (`127.0.0.1:8124`), com cadastro automático; a pessoa nunca vê esse nome. Precisa do
+   **Python 3.13 ou mais novo** (`brew install python@3.13`). Quem conectou um Home Assistant próprio
+   na skill Casa continua usando o dele.
+
+O **Gree** continua como antes (sem conta, pela rede de casa) e agora também aparece como cartão
+nessa lista.
+
+**Buscar dispositivos** procura na rede de casa (mDNS, SSDP/UPnP, anúncios Tuya, ar Gree e o que o
+complemento achou) e lista o que encontrou com o botão **Ativar** de cada um. Funciona de qualquer
+cômodo: a busca é pelo Wi-Fi, não precisa levar a Kora até o aparelho. Para um aparelho em **outra
+casa** (fora deste Wi-Fi), o caminho é a conta Smart Life (ou a conta da marca, nas marcas que entram
+pela nuvem): adiciona no app da marca lá, e ele aparece aqui.
+
+### Dono da Kora: chave da Tuya (uma vez)
+
+Sem isso o cartão Smart Life / Tuya mostra **Indisponível** (o resto funciona normalmente).
+
+1. Crie uma conta de desenvolvedor em [platform.tuya.com](https://platform.tuya.com) (conta sua, de
+   desenvolvedor, separada da conta do app).
+2. **Cloud > Development > Create Cloud Project**: nome Kora, método de desenvolvimento **Smart Home**
+   e data center **Western America** (é o que atende o Brasil; outros países: veja `TUYA_REGIAO`).
+3. Na aba **Service API**, confira que estão autorizados **IoT Core**, **Authorization Token
+   Management** e **Smart Home Basic Service**.
+4. Na aba **Overview**, copie **Access ID/Client ID** e **Access Secret/Client Secret** para o `.env`
+   como `TUYA_CLIENT_ID` e `TUYA_CLIENT_SECRET`.
+5. Ative o login de usuários do app no projeto (**OAuth 2.0 / Authorization** nas configurações do
+   projeto) com o endereço de volta `http://127.0.0.1:8000/oauth/tuya/callback` (ou a sua porta).
+   Se a Tuya mostrar um endereço de página de login diferente para o seu projeto, coloque em
+   `TUYA_LOGIN_URL`.
+6. Reinicie a Kora. O cartão passa a mostrar **Conectar conta**.
+
+O plano grátis da Tuya (Trial) tem limite mensal de pedidos e precisa ser renovado de tempos em tempos
+no painel; para vender a Kora, o plano pago da Tuya tira esse limite.
 
 ### Criar uma skill nova
 
@@ -247,6 +305,10 @@ Com as duas chaves de voz, `KORA_TTS_PROVIDER=elevenlabs` ou `cartesia` escolhe 
 - `GET /skills` menu de skills; `GET /api/skills` lista; `POST /api/skills/{id}` liga/desliga e salva ajustes
   (`{"ativa": true, "ajustes": {...}}`); `POST /api/skills/{id}/conectar` devolve o endereço de login;
   `POST /api/skills/{id}/desconectar`; `GET /oauth/{id}/callback` volta do login. Só respondem em localhost.
+- `GET /api/aparelhos` cartões de marca, Matter, conta Tuya e motor; `GET /api/aparelhos/marcas?q=` busca;
+  `POST /api/aparelhos/buscar` Buscar dispositivos; `POST /api/aparelhos/matter/parear` (`{"codigo": "..."}`);
+  `POST /api/aparelhos/marca/{dominio}/ativar` e `GET|POST|DELETE /api/aparelhos/fluxo/{id}` telas das marcas.
+  Só respondem em localhost, como o resto do menu
 - `POST /api/lembretes/{id}/tocar` a caixinha viu um lembrete vencido no `/api/health` (campo `lembretes`):
   o servidor tira da lista e fala, no mesmo NDJSON dos pedidos
 - `GET /gravar` e `POST /api/gravar` gravações para treinar a wake word (ficam em `wakeword/dados/gravacoes/`, fora do git)
@@ -289,6 +351,7 @@ python tests/test_lembretes_listas.py  # lembretes (guardar, tocar na hora, rein
 python tests/test_musica.py     # Spotify simulado: login PKCE, tocar, pausar, sem aparelho, sem Premium
 python tests/test_bomdia_agenda.py  # rotina de bom dia e Google Agenda simulados
 python tests/test_casa_login.py # Home Assistant simulado: Conectar, login, renovar e desconectar
+python tests/test_aparelhos.py  # marcas e busca, Matter e nuvem Tuya simulados, telas das marcas, voz e rotas
 node tests/timers.test.js       # timers da caixinha: vários ao mesmo tempo, sobrevivem a recarregar
 python tests/test_nuvem_mock.py
 python tests/test_aprender.py   # rótulo automático, guardar/apagar, agenda e decisão de troca

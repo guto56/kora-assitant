@@ -52,6 +52,30 @@
   button.b:disabled { opacity: .5; cursor: default; }
   .msg { font-size: 12.5px; min-height: 16px; color: var(--muted); }
   .msg.erro { color: #ff9b9b; }
+  /* ---- Aparelhos da casa */
+  .casa { margin: 4px 0 30px; }
+  .casa h2.sec { font-size: 17px; margin: 0 0 4px; }
+  .busca { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 14px; }
+  .busca input { flex: 1; min-width: 220px; background: #10131a; color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font-size: 15px; }
+  .marcas { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  .marca { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; grid-template-columns: 40px 1fr; gap: 4px 10px; align-items: center; }
+  .marca .ico { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #fff; grid-row: span 2; font-size: 14px; }
+  .marca b { font-size: 14.5px; }
+  .marca .cat { font-size: 12px; color: var(--muted); }
+  .marca .linha { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+  .marca .txt { font-size: 12px; color: #b5bccb; grid-column: 1 / -1; }
+  .painel { background: var(--panel); border: 1px solid #4a5268; border-radius: 14px; padding: 16px; margin: 0 0 14px; display: grid; gap: 10px; }
+  .painel h3 { margin: 0; font-size: 16px; }
+  .painel .desc { white-space: pre-line; }
+  .achados { display: grid; gap: 6px; margin: 0 0 14px; }
+  .achado { display: flex; align-items: center; gap: 10px; background: #10131a; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 13.5px; }
+  .achado span { flex: 1; }
+  .achado small { color: var(--muted); }
+  .lista-ap { display: grid; gap: 6px; }
+  .ap { display: flex; gap: 8px; align-items: center; font-size: 13.5px; }
+  .ap span { flex: 1; }
+  video.qr { width: 100%; max-width: 360px; border-radius: 10px; background: #000; }
+  input[type=number] { background: #10131a; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font-size: 14px; width: 100%; }
 </style>
 </head>
 <body>
@@ -62,6 +86,20 @@
   </header>
   <p class="sub">Tudo o que a Kora sabe fazer. Desligue o que não quiser: ela deixa de fazer e avisa numa frase.
     Para usar sua conta, aperte Conectar, entre e autorize. O acesso fica só neste computador.</p>
+  <section class="casa" id="casa">
+    <h2 class="sec">Aparelhos da casa</h2>
+    <p class="sub">Lâmpadas, tomadas, ar, TVs e o resto. Procure a marca e aperte Ativar. A Kora não precisa ir até o
+      aparelho: basta ele estar no mesmo Wi-Fi (e os da conta Smart Life funcionam até em outra casa).</p>
+    <div class="busca">
+      <input type="search" id="busca" placeholder="Procure uma marca ou skill (ex.: Gree, Samsung, lâmpada)" autocomplete="off">
+      <button class="b prim" id="buscarRede">Buscar dispositivos</button>
+    </div>
+    <div class="msg" id="casaMsg"></div>
+    <div class="achados" id="achados"></div>
+    <div id="painel"></div>
+    <div class="marcas" id="marcas">Carregando…</div>
+  </section>
+  <h2 class="sec" style="font-size:17px;margin:0 0 10px">Skills</h2>
   <div class="filtros" id="filtros">
     <button data-f="todas" class="on">Todas</button>
     <button data-f="ativa">Ativas</button>
@@ -77,6 +115,8 @@
   const esc = (t) => String(t == null ? "" : t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   let skills = [];
   let filtro = "todas";
+  const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+  window.koraSkillsRedesenhar = () => desenhar();
 
   function situacao(s) {
     if (!s.ativa) return ["desativada", "Desativada"];
@@ -156,7 +196,9 @@
   }
 
   function desenhar() {
-    const lista = skills.filter((s) => filtro === "todas" || situacao(s)[0] === filtro);
+    const q = norm(($("busca") || {}).value || "");
+    const lista = skills.filter((s) => (filtro === "todas" || situacao(s)[0] === filtro) &&
+      (!q || norm(s.nome + " " + s.descricao).includes(q)));
     $("grid").innerHTML = lista.length ? lista.map(cartao).join("") : "<p class='sub'>Nenhuma aqui.</p>";
     if (location.hash) { const el = document.querySelector(location.hash.replace(/[^#\w-]/g, "")); if (el) el.scrollIntoView({ block: "center" }); }
   }
@@ -230,6 +272,362 @@
   }
   window.addEventListener("focus", () => { const a = document.activeElement; if (!(a && a.matches && a.matches("input, select, textarea"))) carregar(); });
   if (volta.toString()) mostrarVolta(); else carregar();
+})();
+</script>
+<script>
+/* Aparelhos da casa: cartões de marca, Buscar dispositivos, Matter (QR code), conta Smart Life e
+   as telas de configuração das marcas (motor). Tudo pelas rotas /api/aparelhos. */
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const esc = (t) => String(t == null ? "" : t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const BADGE = { ativa: ["ativa", "Ativa"], ativar: ["conectar", "Ativar"], indisponivel: ["indisponivel", "Indisponível"] };
+  let estado = { marcas: [], motor: {}, matter: {}, tuya: {} };
+  let marcasVistas = [];
+  let buscaTimer = null;
+
+  async function api(url, body, metodo) {
+    const m = metodo || (body === undefined ? "GET" : "POST");
+    const r = await fetch(url, { method: m, headers: { "Content-Type": "application/json" },
+                                 body: body === undefined ? undefined : JSON.stringify(body) });
+    let j = null;
+    try { j = await r.json(); } catch {}
+    if (!r.ok) throw new Error((j && j.detail) || "HTTP " + r.status);
+    return j;
+  }
+  const msg = (t, erro) => { $("casaMsg").textContent = t || ""; $("casaMsg").classList.toggle("erro", !!erro); };
+
+  async function carregar() {
+    try {
+      estado = await api("/api/aparelhos");
+      if (!$("busca").value.trim()) marcasVistas = estado.marcas;
+      desenharMarcas();
+    } catch (e) { $("marcas").textContent = "Não consegui falar com a Kora: " + e.message; }
+  }
+
+  function desenharMarcas() {
+    const lista = marcasVistas;
+    $("marcas").innerHTML = lista.length ? lista.map((m) => {
+      const [cls, txt] = BADGE[m.situacao] || BADGE.ativar;
+      const botao = m.situacao === "indisponivel" ? `<button class="b" disabled>Indisponível</button>`
+        : m.situacao === "ativa" ? `<button class="b" data-marca="${esc(m.id)}">Gerenciar</button>`
+        : `<button class="b prim" data-marca="${esc(m.id)}">Ativar</button>`;
+      return `<div class="marca" id="marca-${esc(m.id)}">
+        <div class="ico" style="background:${esc(m.cor)}">${esc(m.sigla)}</div><b>${esc(m.nome)}</b>
+        <span class="cat">${esc(m.categoria)}</span>
+        ${m.texto || m.descricao ? `<span class="txt">${esc(m.texto || m.descricao)}</span>` : ""}
+        <div class="linha"><span class="badge ${cls}">${esc(txt)}</span>${botao}</div></div>`;
+    }).join("") : "<p class='sub'>Nenhuma marca com esse nome. Tente outro jeito de escrever.</p>";
+  }
+
+  $("busca").addEventListener("input", () => {
+    if (window.koraSkillsRedesenhar) window.koraSkillsRedesenhar();
+    clearTimeout(buscaTimer);
+    buscaTimer = setTimeout(async () => {
+      const q = $("busca").value.trim();
+      if (!q) { marcasVistas = estado.marcas; desenharMarcas(); return; }
+      try { marcasVistas = (await api("/api/aparelhos/marcas?q=" + encodeURIComponent(q))).marcas; desenharMarcas(); }
+      catch (e) { msg(e.message, true); }
+    }, 250);
+  });
+
+  const acharMarca = (id) => marcasVistas.find((m) => m.id === id) || estado.marcas.find((m) => m.id === id);
+
+  // ---------------------------------------------------------------- painel
+  function painel(html) {
+    $("painel").innerHTML = html ? `<div class="painel">${html}<div class="msg" id="painelMsg"></div></div>` : "";
+    if (html) $("painel").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  const pmsg = (t, erro) => { const el = $("painelMsg"); if (el) { el.textContent = t || ""; el.classList.toggle("erro", !!erro); } };
+  const fechar = `<button class="b" data-p="fechar">Fechar</button>`;
+
+  async function abrirMarca(m, prefill) {
+    if (!m) return;
+    pararCamera();
+    if (m.como === "ar") return ativarGree(m);
+    if (m.como === "tuya") return abrirTuya(m);
+    if (m.como === "matter") return abrirMatter();
+    return abrirMotor(m, prefill);
+  }
+
+  async function ativarGree(m) {
+    painel(`<h3>${esc(m.nome)}</h3><p class="desc">Procurando o ar na rede de casa…</p>${fechar}`);
+    try {
+      const r = await api("/api/skills/ar/conectar", {});
+      painel(`<h3>${esc(m.nome)}</h3><p class="desc">${esc(r.mensagem || "Pronto.")}</p>
+        <p class="status">Ajustes finos e o IP manual ficam no cartão Ar-condicionado, mais abaixo.</p>${fechar}`);
+      carregar();
+    } catch (e) {
+      painel(`<h3>${esc(m.nome)}</h3><p class="desc">${esc(e.message)}</p>${fechar}`);
+    }
+  }
+
+  function abrirTuya(m) {
+    if (m.situacao === "ativa") {
+      const aps = (estado.tuya.aparelhos || []);
+      painel(`<h3>${esc(m.nome)}</h3><p class="desc">${esc(m.texto)}</p>
+        <div class="lista-ap">${aps.map((a) => `<div class="ap"><span>${esc(a.nome)}</span><small>${a.online ? esc(a.tipo) : "desconectado"}</small></div>`).join("")}</div>
+        <p class="status">Aparelho novo? Adicione no app Smart Life e aperte Atualizar.</p>
+        <div class="botoes"><button class="b" data-p="tuya-atualizar">Atualizar</button>
+          <button class="b perigo" data-p="tuya-sair">Desconectar conta</button>${fechar}</div>`);
+      return;
+    }
+    painel(`<h3>${esc(m.nome)}</h3><p class="desc">Entre com a mesma conta do app Smart Life ou Tuya Smart. A Kora passa a ver
+      os aparelhos dessa conta, inclusive os de outra casa.</p>
+      <div class="botoes"><button class="b prim" data-p="tuya-entrar">Conectar conta</button>${fechar}</div>`);
+  }
+
+  // ---------- Matter
+  function abrirMatter() {
+    const mt = estado.matter || {};
+    const aps = mt.aparelhos || [];
+    painel(`<h3>Matter</h3>
+      ${aps.length ? `<div class="lista-ap">${aps.map((a) => `<div class="ap" data-node="${esc(a.id.split(":")[1])}">
+        <span>${esc(a.nome)}</span><small>${a.online ? esc(a.tipo) : "desconectado"}</small>
+        <button class="b" data-p="mt-nome">Renomear</button><button class="b perigo" data-p="mt-tirar">Remover</button></div>`).join("")}</div>` : ""}
+      <p class="desc">Escaneie o QR code do aparelho (na caixa ou nele) ou digite o código de 11 números.
+Se ele já está em outro app (Google Home, Alexa, SmartThings, app da marca), use a opção “compartilhar com outro app” e traga o código novo.</p>
+      <form id="mtForm">
+        <label>Código Matter<input type="text" id="mtCodigo" autocomplete="off" placeholder="MT:... ou 3497-011-2332" required></label>
+        <video class="qr" id="mtVideo" playsinline muted hidden></video>
+        ${mt.bluetooth ? `<details><summary>Aparelho novo, nunca configurado</summary>
+          <label>Nome do Wi-Fi<input type="text" id="mtWifi" autocomplete="off"></label>
+          <label>Senha do Wi-Fi<input type="password" id="mtSenha" autocomplete="off"></label>
+          <span class="ajuda">Vai para o aparelho, que entra no Wi-Fi. Deixe ele perto deste computador.</span></details>`
+          : `<span class="ajuda">Aparelho novo de fábrica? Configure primeiro no app da marca (ele entra no Wi-Fi) e depois compartilhe o código com a Kora.</span>`}
+        <div class="botoes"><button class="b" type="button" data-p="mt-qr">Escanear QR code</button>
+          <button class="b prim" type="submit">Parear</button>${fechar}</div>
+      </form>`);
+  }
+
+  let camera = null;
+  function pararCamera() {
+    if (camera) { camera.getTracks().forEach((t) => t.stop()); camera = null; }
+  }
+  async function lerQR() {
+    if (!("BarcodeDetector" in window)) { pmsg("Este navegador não lê QR code. Digite os 11 números que ficam embaixo do QR.", true); return; }
+    try {
+      const det = new window.BarcodeDetector({ formats: ["qr_code"] });
+      camera = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      const v = $("mtVideo"); v.hidden = false; v.srcObject = camera; await v.play();
+      pmsg("Aponte a câmera para o QR code…");
+      const passo = async () => {
+        if (!camera) return;
+        try {
+          const achados = await det.detect(v);
+          const qr = achados.map((a) => a.rawValue).find((t) => /^MT:/i.test(t));
+          if (qr) { $("mtCodigo").value = qr; pararCamera(); v.hidden = true; pmsg("Código lido. Aperte Parear."); return; }
+        } catch {}
+        setTimeout(passo, 300);
+      };
+      passo();
+    } catch (e) { pmsg("Não consegui abrir a câmera: " + e.message, true); }
+  }
+
+  // ---------- marcas pelo motor
+  async function abrirMotor(m, prefill) {
+    if (m.situacao === "ativa" && !prefill) {
+      painel(`<h3>${esc(m.nome)}</h3><div class="lista-ap">${(m.entradas || []).map((e) => `<div class="ap" data-entrada="${esc(e.entry_id)}">
+        <span>${esc(e.titulo)}</span><small>${e.estado === "loaded" ? "funcionando" : esc(e.estado)}</small>
+        <button class="b perigo" data-p="tirar-entrada">Remover</button></div>`).join("")}</div>
+        <div class="botoes"><button class="b" data-p="mais" data-dominio="${esc(m.dominio)}">Adicionar outro</button>${fechar}</div>`);
+      return;
+    }
+    await iniciarFluxo(m, prefill);
+  }
+
+  async function iniciarFluxo(m, prefill, flowId) {
+    painel(`<h3>${esc(m.nome)}</h3><p class="desc">Abrindo…</p>`);
+    try {
+      const p = flowId ? await api(`/api/aparelhos/fluxo/${encodeURIComponent(flowId)}`)
+                       : await api(`/api/aparelhos/marca/${encodeURIComponent(m.dominio)}/ativar`, {});
+      if (p.tipo === "precisa_motor") return pedirMotor(m, prefill, p.motor);
+      desenharPasso(m, p, prefill);
+    } catch (e) { painel(`<h3>${esc(m.nome)}</h3><p class="desc">${esc(e.message)}</p>${fechar}`); }
+  }
+
+  function pedirMotor(m, prefill, mt) {
+    if (mt && mt.estado !== "nao_instalado" && mt.estado !== "erro" && mt.estado !== "parado") return acompanharMotor(m, prefill);
+    if (mt && !mt.disponivel) { painel(`<h3>${esc(m.nome)}</h3><p class="desc">${esc(mt.motivo)}</p>${fechar}`); return; }
+    const primeira = !mt || mt.estado === "nao_instalado";
+    painel(`<h3>${esc(m.nome)}</h3>
+      <p class="desc">${primeira ? `Para ativar marcas como esta, a Kora baixa o complemento de casa inteligente uma vez (${esc((mt && mt.tamanho) || "uns 650 MB")}). Leva alguns minutos e depois liga sozinho.` : "O complemento de casa inteligente está desligado."}
+${mt && mt.mensagem ? esc(mt.mensagem) : ""}</p>
+      <div class="botoes"><button class="b prim" data-p="motor-ligar">${primeira ? "Baixar e ativar" : "Ligar"}</button>${fechar}</div>`);
+    $("painel").dataset.marca = m.id;
+    $("painel")._prefill = prefill;
+  }
+
+  async function acompanharMotor(m, prefill) {
+    painel(`<h3>${esc(m.nome)}</h3><p class="desc" id="motorTxt">Preparando…</p>${fechar}`);
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 2000));
+      if (!$("motorTxt")) return;   // fechou o painel
+      let mt;
+      try { mt = await api("/api/aparelhos/motor"); } catch (e) { $("motorTxt").textContent = e.message; continue; }
+      if (mt.estado === "pronto") return iniciarFluxo(m, prefill);
+      if (mt.estado === "erro") { $("motorTxt").textContent = mt.mensagem; return; }
+      $("motorTxt").textContent = mt.mensagem || "Preparando…";
+    }
+  }
+
+  function campoFluxo(c, prefill) {
+    const id = "f-" + c.nome;
+    let v = c.padrao;
+    if (prefill && prefill.ip && /^(host|ip|ip_address|address|url)$/.test(c.nome)) v = prefill.ip;
+    let input;
+    if (c.tipo === "booleano") input = `<input type="checkbox" name="${esc(c.nome)}" id="${id}"${v ? " checked" : ""}>`;
+    else if (c.tipo === "opcoes") input = `<select name="${esc(c.nome)}" id="${id}">${c.opcoes.map((o) =>
+      `<option value="${esc(o.valor)}"${String(o.valor) === String(v) ? " selected" : ""}>${esc(o.rotulo)}</option>`).join("")}</select>`;
+    else if (c.tipo === "numero") input = `<input type="number" name="${esc(c.nome)}" id="${id}" value="${esc(v == null ? "" : v)}">`;
+    else input = `<input type="${c.tipo === "senha" ? "password" : "text"}" autocomplete="off" name="${esc(c.nome)}" id="${id}" value="${esc(v == null ? "" : v)}"${c.obrigatorio ? " required" : ""}>`;
+    return `<label for="${id}">${esc(c.rotulo)}${input}${c.ajuda ? `<span class="ajuda">${esc(c.ajuda)}</span>` : ""}</label>`;
+  }
+
+  function desenharPasso(m, p, prefill) {
+    const topo = `<h3>${esc(m.nome)}</h3>`;
+    if (p.tipo === "form") {
+      const erros = Object.values(p.erros || {}).filter(Boolean);
+      painel(`${topo}${p.titulo ? `<b>${esc(p.titulo)}</b>` : ""}${p.descricao ? `<p class="desc">${esc(p.descricao)}</p>` : ""}
+        <form id="fluxoForm" data-flow="${esc(p.flow_id)}">${p.campos.map((c) => campoFluxo(c, prefill)).join("")}
+          <div class="botoes"><button class="b prim" type="submit">${p.campos.length ? "Continuar" : "Confirmar"}</button>
+            <button class="b" type="button" data-p="cancelar" data-flow="${esc(p.flow_id)}">Cancelar</button></div></form>`);
+      $("fluxoForm")._campos = p.campos;
+      if (erros.length) pmsg(erros.join(" "), true);
+    } else if (p.tipo === "menu") {
+      painel(`${topo}${p.descricao ? `<p class="desc">${esc(p.descricao)}</p>` : ""}<div class="botoes">${p.opcoes.map((o) =>
+        `<button class="b" data-p="menu" data-flow="${esc(p.flow_id)}" data-valor="${esc(o.valor)}">${esc(o.rotulo)}</button>`).join("")}${fechar}</div>`);
+    } else if (p.tipo === "externo") {
+      const url = /^https:\/\//.test(p.url) ? p.url : "";
+      painel(`${topo}<p class="desc">${esc(p.descricao)}</p><div class="botoes">
+        ${url ? `<a class="b prim" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Abrir login</a>` : ""}
+        <button class="b" data-p="continuar" data-flow="${esc(p.flow_id)}">Já entrei</button>${fechar}</div>`);
+    } else if (p.tipo === "progresso") {
+      painel(`${topo}<p class="desc">${esc(p.mensagem)}</p>`);
+      setTimeout(() => iniciarFluxo(m, prefill, p.flow_id), 1500);
+    } else if (p.tipo === "pronto") {
+      painel(`${topo}<p class="desc">${esc(p.mensagem)} Os aparelhos dessa marca já obedecem a Kora.</p>${fechar}`);
+      carregar();
+    } else {
+      painel(`${topo}<p class="desc">${esc(p.mensagem || "Não deu para ativar.")}</p>
+        <div class="botoes"><button class="b" data-p="mais" data-dominio="${esc(m.dominio)}">Tentar de novo</button>${fechar}</div>`);
+    }
+    $("painel").dataset.marca = m.id;
+    $("painel")._prefill = prefill;
+  }
+
+  // ---------------------------------------------------------------- cliques
+  $("marcas").addEventListener("click", (e) => {
+    const id = e.target.dataset && e.target.dataset.marca;
+    if (id) abrirMarca(acharMarca(id));
+  });
+
+  $("painel").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const botao = f.querySelector("button[type=submit]");
+    botao.disabled = true;
+    try {
+      if (f.id === "mtForm") {
+        pararCamera();
+        pmsg("Pareando… pode levar até 2 minutos.");
+        const r = await api("/api/aparelhos/matter/parear", { codigo: $("mtCodigo").value,
+          wifi_nome: ($("mtWifi") || {}).value || "", wifi_senha: ($("mtSenha") || {}).value || "" });
+        await carregar();
+        abrirMatter();
+        pmsg(r.mensagem);
+        return;
+      }
+      if (f.id === "fluxoForm") {
+        const valores = {};
+        (f._campos || []).forEach((c) => {
+          const el = f.elements[c.nome];
+          if (!el) return;
+          if (c.tipo === "booleano") valores[c.nome] = el.checked;
+          else if (c.tipo === "numero") { if (el.value !== "") valores[c.nome] = Number(el.value); }
+          else if (el.value !== "" || c.obrigatorio) valores[c.nome] = el.value;
+        });
+        pmsg("Conectando…");
+        const m = acharMarca($("painel").dataset.marca) || { nome: "", dominio: "" };
+        desenharPasso(m, await api(`/api/aparelhos/fluxo/${encodeURIComponent(f.dataset.flow)}`, { valores }), $("painel")._prefill);
+      }
+    } catch (err) { pmsg(err.message, true); botao.disabled = false; }
+  });
+
+  $("painel").addEventListener("click", async (e) => {
+    const p = e.target.dataset && e.target.dataset.p;
+    if (!p) return;
+    const m = acharMarca($("painel").dataset.marca) || {};
+    try {
+      if (p === "fechar") { pararCamera(); painel(""); return; }
+      if (p === "mt-qr") return lerQR();
+      e.target.disabled = true;
+      if (p === "cancelar") { await api(`/api/aparelhos/fluxo/${encodeURIComponent(e.target.dataset.flow)}`, undefined, "DELETE"); painel(""); return; }
+      if (p === "mais") return iniciarFluxo(m.dominio ? m : { nome: m.nome, dominio: e.target.dataset.dominio });
+      if (p === "continuar") return iniciarFluxo(m, $("painel")._prefill, e.target.dataset.flow);
+      if (p === "menu") {
+        return desenharPasso(m, await api(`/api/aparelhos/fluxo/${encodeURIComponent(e.target.dataset.flow)}`,
+          { valores: { next_step_id: e.target.dataset.valor } }), $("painel")._prefill);
+      }
+      if (p === "motor-ligar") { await api("/api/aparelhos/motor/ligar", {}); return acompanharMotor(m, $("painel")._prefill); }
+      if (p === "tirar-entrada") {
+        if (!confirm("Remover esta marca da Kora? Os aparelhos dela param de obedecer.")) { e.target.disabled = false; return; }
+        await api(`/api/aparelhos/entrada/${encodeURIComponent(e.target.closest("[data-entrada]").dataset.entrada)}`, undefined, "DELETE");
+        painel(""); msg("Removido."); return carregar();
+      }
+      if (p === "tuya-entrar") { const r = await api("/api/skills/tuya/conectar", {}); window.location.href = r.url; return; }
+      if (p === "tuya-sair") { await api("/api/skills/tuya/desconectar", {}); painel(""); msg("Conta desconectada."); return carregar(); }
+      if (p === "tuya-atualizar") { await api("/api/aparelhos/tuya/atualizar", {}); await carregar(); return abrirTuya(acharMarca("tuya")); }
+      if (p === "mt-nome") {
+        const node = e.target.closest("[data-node]").dataset.node;
+        const nome = prompt("Novo nome (é o nome que você fala para a Kora):");
+        if (nome !== null) { await api(`/api/aparelhos/matter/${encodeURIComponent(node)}/nome`, { nome }); await carregar(); abrirMatter(); }
+        return;
+      }
+      if (p === "mt-tirar") {
+        if (!confirm("Remover este aparelho da Kora?")) { e.target.disabled = false; return; }
+        const node = e.target.closest("[data-node]").dataset.node;
+        await api(`/api/aparelhos/matter/${encodeURIComponent(node)}`, undefined, "DELETE");
+        await carregar(); abrirMatter(); pmsg("Removido."); return;
+      }
+    } catch (err) { pmsg(err.message, true); e.target.disabled = false; }
+  });
+
+  // ---------------------------------------------------------------- Buscar dispositivos
+  $("buscarRede").addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    msg("Procurando na rede de casa… (uns 6 segundos)");
+    $("achados").innerHTML = "";
+    try {
+      const r = await api("/api/aparelhos/buscar", {});
+      const lista = r.achados || [];
+      msg(lista.length ? `Achei ${lista.length} aparelho${lista.length > 1 ? "s" : ""} na rede.`
+        : "Não achei nada na rede. Confira se os aparelhos estão ligados e no mesmo Wi-Fi deste computador.");
+      $("achados").innerHTML = lista.map((a, i) => `<div class="achado"><span><b>${esc(a.nome)}</b>
+          <small>${esc(a.marca_nome)}${a.ip ? " · " + esc(a.ip) : ""}</small></span>
+          ${a.ja_conectado ? `<span class="badge ativa">Conectado</span>`
+            : a.conhecida ? `<button class="b prim" data-achado="${i}">Ativar</button>` : `<small>sem suporte ainda</small>`}</div>`).join("");
+      $("achados")._lista = lista;
+    } catch (err) { msg(err.message, true); }
+    e.target.disabled = false;
+  });
+
+  $("achados").addEventListener("click", async (e) => {
+    const i = e.target.dataset && e.target.dataset.achado;
+    if (i === undefined) return;
+    const a = $("achados")._lista[Number(i)];
+    let m = acharMarca(a.marca);
+    if (!m) { try { m = (await api("/api/aparelhos/marcas?q=" + encodeURIComponent(a.marca))).marcas.find((x) => x.id === a.marca || x.dominio === a.marca); } catch {} }
+    if (!m) return;
+    if (a.flow_id) return iniciarFluxo(m, { ip: a.ip }, a.flow_id);
+    abrirMarca(Object.assign({}, m, { situacao: m.como === "motor" ? "ativar" : m.situacao }), { ip: a.ip });
+  });
+
+  // volta do login da Smart Life: /skills?ok=tuya#tuya
+  const volta = new URLSearchParams(location.search);
+  if (volta.get("ok") === "tuya") msg("Conta Smart Life conectada. Os aparelhos dela já obedecem a Kora.");
+  window.addEventListener("focus", () => { const a = document.activeElement; if (!(a && a.matches && a.matches("input, select, textarea"))) carregar(); });
+  carregar();
 })();
 </script>
 </body>
