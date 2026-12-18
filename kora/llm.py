@@ -9,7 +9,7 @@ from typing import Any, AsyncIterator
 
 import httpx
 
-from . import config
+from . import config, rede
 
 log = logging.getLogger("kora.llm")
 
@@ -18,7 +18,7 @@ URL = "https://openrouter.ai/api/v1/chat/completions"
 # One shared client: keeps the TLS connection to OpenRouter open between
 # commands. httpx's default keepalive_expiry is 5 s, which forced a new
 # handshake on almost every voice command.
-http = httpx.AsyncClient(
+http = rede.cliente(
     timeout=httpx.Timeout(20.0, connect=5.0),
     limits=httpx.Limits(max_keepalive_connections=10, keepalive_expiry=300),
 )

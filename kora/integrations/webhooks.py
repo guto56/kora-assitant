@@ -23,12 +23,12 @@ from typing import Any
 
 import httpx
 
-from .. import config
+from .. import config, rede
 from ..registry import Tool, registry
 
 log = logging.getLogger("kora.webhooks")
 
-http = httpx.AsyncClient(timeout=8.0, limits=httpx.Limits(keepalive_expiry=120))
+http = rede.cliente(timeout=8.0)
 
 
 def _expand(value: str) -> str:

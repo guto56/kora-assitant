@@ -278,9 +278,12 @@ def carregar() -> None:
     for mod in (comandos, ar, timers, lembretes, listas, clima, musica, agenda, bomdia, hora, casa, pesquisa, conversa,
                 computador):
         registrar(mod.SKILL)
-    from . import contas, datas, moedas, noticias, sorteios, wikipedia   # skills tipo Alexa
-    for mod in (contas, datas, sorteios, moedas, wikipedia, noticias):
+    from . import contas, datas, moedas, noticias, radio, sorteios, wikipedia   # skills tipo Alexa
+    for mod in (contas, datas, sorteios, moedas, wikipedia, noticias, radio):
         registrar(mod.SKILL)
+    from . import aparelhos, tuya   # Matter e conta Tuya (menu Skills > Aparelhos da casa)
+    registrar(aparelhos.SKILL)
+    registrar(tuya.SKILL)
 
 
 carregar()

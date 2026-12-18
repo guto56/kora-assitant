@@ -18,13 +18,14 @@ from typing import Any
 import httpx
 
 from ..text import norm
+from .. import rede
 from . import Ctx, Resposta, Skill, restaura
 
 log = logging.getLogger("kora.wikipedia")
 
 API = "https://pt.wikipedia.org/w/api.php"
 CACHE_S = 24 * 3600
-_http = httpx.AsyncClient(timeout=httpx.Timeout(3.0, connect=2.0),
+_http = rede.cliente(timeout=httpx.Timeout(3.0, connect=2.0),
                           headers={"User-Agent": "Kora/1.0 (assistente de voz caseiro; sem fins comerciais)"})
 _cache: dict[str, tuple[float, str | None]] = {}
 

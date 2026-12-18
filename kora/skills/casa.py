@@ -21,6 +21,7 @@ import httpx
 
 from ..integrations.homeassistant import DOMAIN_HINTS, OFF_RE, ON_RE, QUERY_RE, ha
 from . import Ajuste, Ctx, Resposta, Skill
+from .. import rede
 from .oauth import Tokens, novo_login, volta_do_login
 
 log = logging.getLogger("kora.casa")
@@ -28,7 +29,7 @@ log = logging.getLogger("kora.casa")
 NAO_CONECTADA = "A casa ainda não está conectada. Dá pra conectar no menu Skills."
 SEM_ENDERECO = "Digite o endereço da sua casa (ex.: http://homeassistant.local:8123)."
 
-_http = httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0))
+_http = rede.cliente(timeout=httpx.Timeout(8.0, connect=4.0))  # TLS compartilhado (kora/rede.py)
 tokens = Tokens("homeassistant.json")
 
 
@@ -77,8 +78,15 @@ class Casa(Skill):
         return Resposta(direto) if direto else None   # o resto vai para a IA com as ferramentas da casa
 
     # ---------- conexão
+    def conexao_propria(self) -> bool:
+        """Conectou um Home Assistant próprio (login ou HA_URL/HA_TOKEN)? Sem isso, o `ha` pode estar
+        ligado no motor escondido da Kora (cartões de marca), que não conta como "Casa conectada"."""
+        if tokens.ler().get("refresh_token") and tokens.ler().get("url"):
+            return True
+        return bool(self.ajuste("url") and self.ajuste("token"))
+
     def conectada(self) -> bool | None:
-        return ha.enabled
+        return ha.enabled and self.conexao_propria()
 
     def conta_nome(self) -> str:
         d = tokens.ler()
@@ -89,6 +97,10 @@ class Casa(Skill):
     def status(self) -> dict:
         if not ha.enabled:
             return {"pronta": False, "texto": "Conecte seu Home Assistant."}
+        if not self.conexao_propria():
+            n = len(ha.entities)
+            return {"pronta": True, "texto": f"Usando as marcas ativadas na Kora ({n} aparelhos). "
+                                             "Para usar um Home Assistant seu, conecte aqui."}
         n = len(ha.entities)
         return {"pronta": True, "texto": f"Conectada, {n} aparelhos." if n else "Conectada."}
 
@@ -96,8 +108,12 @@ class Casa(Skill):
         d = tokens.ler()
         if d.get("refresh_token") and d.get("url"):
             await ha.configurar(d["url"], "", provedor=self._token)
-        else:
+        elif self.ajuste("url") and self.ajuste("token"):
             await ha.configurar(self.ajuste("url"), self.ajuste("token"))
+        else:
+            await ha.configurar("", "")
+            from ..aparelhos import motor   # sem casa própria: usa o motor da Kora, se estiver ligado
+            await motor.aplicar_ha()
 
     async def _token(self) -> str:
         """Token válido do login do Home Assistant; renova quando vence (dura uns 30 min)."""

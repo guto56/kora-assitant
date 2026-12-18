@@ -57,8 +57,8 @@ class Comandos(Skill):
         tocando = bool(ctx.estado.get("tocando"))
         if STOP.match(t) or (STOP_TOQUE.match(t) and tocando):
             acoes = [{"tipo": "parar"}]
-            if not tocando and not ctx.estado.get("falando"):
-                # nada tocando na caixinha: "Kora, para" também pausa a música, como a Alexa
+            if not tocando and not ctx.estado.get("falando") and not ctx.estado.get("midia"):
+                # nada tocando na caixinha (nem rádio/som): "Kora, para" também pausa a música, como a Alexa
                 from . import get
                 musica = get("musica")
                 if musica and musica.ativa() and hasattr(musica, "pausar_se_tocando"):

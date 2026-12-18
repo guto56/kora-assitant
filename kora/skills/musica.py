@@ -14,6 +14,7 @@ import httpx
 
 from ..text import norm
 from . import INDISPONIVEL, Ajuste, Ctx, Resposta, Skill, restaura
+from .. import rede
 from .oauth import Tokens, novo_login, volta_do_login
 
 log = logging.getLogger("kora.musica")
@@ -28,7 +29,7 @@ SEM_APARELHO = "Não achei nenhum Spotify aberto. Abre o Spotify no celular ou n
 SEM_PREMIUM = "O Spotify só deixa controlar a música com conta Premium."
 FALHOU = "O Spotify não respondeu agora."
 
-_http = httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=4.0))
+_http = rede.cliente(timeout=httpx.Timeout(6.0, connect=4.0))  # TLS compartilhado (kora/rede.py)
 tokens = Tokens("spotify.json")
 
 _PAUSA = re.compile(r"^(pausa|pause|pausar|da pause|da um pause)( a| o)?( musica| som| spotify| playlist)?$|"

@@ -86,8 +86,8 @@ mudar os ajustes e conectar ou desconectar contas.
 | Skill | Exemplos | Precisa de |
 | --- | --- | --- |
 | Comandos rápidos | "Kora, para", "mais alto", "mais baixo", "volume 5", "repete" | nada, responde na hora |
-| Timers e alarmes | "timer do arroz de 15 minutos", "quanto falta no timer?", "cancela o timer", "alarme às 6 e meia" | nada: contam e tocam na caixinha, sem internet, e continuam depois de recarregar a página |
-| Lembretes | "me lembra às 18h de comprar pão", "daqui a 20 minutos me lembra de tirar o bolo", "quais são meus lembretes?", "cancela o lembrete do médico" | nada: ficam guardados no servidor (`.kora/`), tocam na caixinha na hora e continuam depois de reiniciar |
+| Timers e alarmes | "timer do arroz de 15 minutos", "quanto falta no timer?", "cancela o timer", "alarme às 6 e meia", "alarme de segunda a sexta às 7", "me acorda todo dia às 6" | nada: contam e tocam na caixinha, sem internet, e continuam depois de recarregar a página. Alarme que repete volta para o próximo dia marcado depois de tocar |
+| Lembretes | "me lembra às 18h de comprar pão", "daqui a 20 minutos me lembra de tirar o bolo", "me lembra todo dia às 8 de tomar o remédio", "quais são meus lembretes?", "cancela o lembrete do médico" | nada: ficam guardados no servidor (`.kora/`), tocam na caixinha na hora e continuam depois de reiniciar |
 | Listas | "coloca arroz e feijão na lista de compras", "o que tem na lista?", "tira o arroz da lista", "lista de tarefas" | nada: guardadas no servidor. Sem nome, é a lista de compras |
 | Clima | "como tá o tempo?", "vai chover amanhã?", "quantos graus em São Paulo?" | nada: Open-Meteo, grátis e sem conta. Cidade padrão Cuiabá, muda no menu ou em `KORA_CIDADE` |
 | Música (Spotify) | "toca Legião Urbana", "toca a playlist de rock", "pausa a música", "próxima", "que música é essa?" | botão **Conectar** e conta Premium |
@@ -99,9 +99,12 @@ mudar os ajustes e conectar ou desconectar contas.
 | Sorteios e brincadeiras | "cara ou coroa", "rola um dado", "escolhe um número de 1 a 100", "sorteia entre João, Maria e Pedro", "pedra, papel e tesoura" | nada |
 | Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | o endereço da casa e o botão **Conectar** (login do próprio Home Assistant) |
 | Ar-condicionado (Gree) | "liga o ar", "ar em 22 graus", "deixa o ar mais frio", "modo seco", "ventilação do ar no máximo", "liga o swing do ar", "desliga o ar daqui a 1 hora", "como está o ar?" | nada: a Kora acha o ar Gree sozinha no mesmo Wi-Fi e controla pela rede local, sem conta e sem nuvem. Sem Gree, usa o ar do Home Assistant |
+| Aparelhos (Matter e Smart Life) | "acende a luz do quarto", "luz da sala em 30%", "ar do quarto do pai em 23 graus", "a tomada da cafeteira está ligada?" | parear o aparelho ou conectar a conta em **Aparelhos da casa**, no topo do menu |
+| Smart Life / Tuya | os mesmos comandos de cima, para os aparelhos da conta | botão **Conectar conta** (o dono da Kora cadastra a chave da Tuya uma vez) |
 | Cotação de moedas | "quanto tá o dólar?", "cotação do euro", "quanto vale o bitcoin?", "converte 50 dólares em reais" | nada: AwesomeAPI, grátis e sem conta. Se ela falhar, tenta pela pesquisa na web |
 | Wikipédia | "quem foi Santos Dumont?", "quem é Caetano Veloso?", "o que foi a Revolução Francesa?", "me fala sobre capivaras" | nada: lê o começo do verbete da Wikipédia em português. Se não achar, segue para a pesquisa/IA |
 | Notícias | "quais as notícias?", "últimas notícias", "manchetes de hoje" | nada: manchetes da Agência Brasil (RSS aberto). Dá pra trocar o feed e quantas manchetes no menu |
+| Rádio e sons para dormir | "toca a rádio Jovem Pan", "toca uma rádio de rock", "som de chuva por 30 minutos", "ruído branco a noite toda", "desliga a rádio em 20 minutos", "que rádio é essa?" | nada: rádios do catálogo aberto radio-browser.info (grátis, sem conta), tocadas na própria caixinha. Chuva, mar, ventilador e ruído branco/rosa/marrom são gerados na caixinha, sem internet (sem tempo dito, desligam em 1 hora). Rádio favorita no menu |
 | Pesquisa na web | "quanto tá a gasolina?", "quem ganhou o jogo do Flamengo?", "notícias do Flamengo" | `OPENROUTER_API_KEY` |
 | Modo conversa | "Kora, modo conversa" liga uma conversa livre: você fala à vontade sem dizer "Kora" por até 3 minutos (anel rosa e o tempo que falta na tela). "Encerra a conversa", "chega de conversa" ou "para" desliga | nada |
 | Computador (Mac) | "Kora, conecta no meu computador", "acessa meu computador", "Kora, desconecta", "conecta no meu computador e ativa o modo livre de 3 minutos" | o app da Kora no Mac aberto e pareado (veja "App da Kora no Mac") |
@@ -185,6 +188,62 @@ app Gree+ / EWPE Smart usa dentro de casa). Na primeira vez ela procura sozinha;
 
 Funciona com o firmware antigo e com o novo (criptografia diferente), sem instalar nada a mais.
 Se o ar estiver no Home Assistant em vez disso, a skill usa a entidade `climate` de lá.
+
+### Aparelhos da casa (Matter, Smart Life e outras marcas)
+
+No topo do menu Skills fica **Aparelhos da casa**: um cartão por marca, com ícone, uma busca (digite
+"Gree", "Samsung", "lâmpada"…) e o botão **Ativar**. Para quem usa é sempre o mesmo jeito; por baixo
+são três caminhos:
+
+1. **Matter**: no cartão Matter, **Escanear QR code** (a câmera do navegador lê o código da caixa) ou
+   digite os 11 números, e **Parear**. A Kora vira a "central" do aparelho, sem conta e sem nuvem.
+   Se o aparelho já está em outro app (Google Home, Alexa, SmartThings, app da marca), use a opção
+   "compartilhar com outro app" dele e traga o código novo. Aparelho novo de fábrica precisa entrar no
+   Wi-Fi: configure antes no app da marca ou, com Bluetooth no computador (`KORA_MATTER_BLUETOOTH=1`),
+   a Kora mesma passa o Wi-Fi. Precisa do **Node 22.13 ou mais novo** (`brew install node`); o
+   servidor Matter (matter.js, código aberto) é baixado na primeira vez, sozinho.
+2. **Smart Life / Tuya**: **Conectar conta** e entre com a conta do app Smart Life ou Tuya Smart. A
+   Kora vê todos os aparelhos dessa conta, **inclusive os de outra casa** (ex.: o ar do quarto do pai,
+   em outro endereço). Aparelho novo é adicionado no app Smart Life, como sempre, e aparece na Kora em
+   até 30 segundos (ou no botão Atualizar do cartão). Muitas marcas vendidas no Brasil usam a Tuya por
+   dentro (Positivo Casa Inteligente, Intelbras Izy, Ekaza, Nova Digital…).
+3. **Outras marcas** (Philips Hue, Google Cast, Samsung TV, LG TV, TP-Link, Xiaomi, Shelly, Sonos e
+   centenas de outras): na primeira vez que alguém ativa uma delas, a Kora baixa o complemento de casa
+   inteligente (uns 650 MB, uma vez só, em `.kora/motor`) e mostra a tela de configuração da marca no
+   próprio cartão, em português. Por baixo é um Home Assistant só da Kora, ligado apenas neste
+   computador (`127.0.0.1:8124`), com cadastro automático; a pessoa nunca vê esse nome. Precisa do
+   **Python 3.13 ou mais novo** (`brew install python@3.13`). Quem conectou um Home Assistant próprio
+   na skill Casa continua usando o dele.
+
+O **Gree** continua como antes (sem conta, pela rede de casa) e agora também aparece como cartão
+nessa lista.
+
+**Buscar dispositivos** procura na rede de casa (mDNS, SSDP/UPnP, anúncios Tuya, ar Gree e o que o
+complemento achou) e lista o que encontrou com o botão **Ativar** de cada um. Funciona de qualquer
+cômodo: a busca é pelo Wi-Fi, não precisa levar a Kora até o aparelho. Para um aparelho em **outra
+casa** (fora deste Wi-Fi), o caminho é a conta Smart Life (ou a conta da marca, nas marcas que entram
+pela nuvem): adiciona no app da marca lá, e ele aparece aqui.
+
+### Dono da Kora: chave da Tuya (uma vez)
+
+Sem isso o cartão Smart Life / Tuya mostra **Indisponível** (o resto funciona normalmente).
+
+1. Crie uma conta de desenvolvedor em [platform.tuya.com](https://platform.tuya.com) (conta sua, de
+   desenvolvedor, separada da conta do app).
+2. **Cloud > Development > Create Cloud Project**: nome Kora, método de desenvolvimento **Smart Home**
+   e data center **Western America** (é o que atende o Brasil; outros países: veja `TUYA_REGIAO`).
+3. Na aba **Service API**, confira que estão autorizados **IoT Core**, **Authorization Token
+   Management** e **Smart Home Basic Service**.
+4. Na aba **Overview**, copie **Access ID/Client ID** e **Access Secret/Client Secret** para o `.env`
+   como `TUYA_CLIENT_ID` e `TUYA_CLIENT_SECRET`.
+5. Ative o login de usuários do app no projeto (**OAuth 2.0 / Authorization** nas configurações do
+   projeto) com o endereço de volta `http://127.0.0.1:8000/oauth/tuya/callback` (ou a sua porta).
+   Se a Tuya mostrar um endereço de página de login diferente para o seu projeto, coloque em
+   `TUYA_LOGIN_URL`.
+6. Reinicie a Kora. O cartão passa a mostrar **Conectar conta**.
+
+O plano grátis da Tuya (Trial) tem limite mensal de pedidos e precisa ser renovado de tempos em tempos
+no painel; para vender a Kora, o plano pago da Tuya tira esse limite.
 
 ### Criar uma skill nova
 
@@ -292,6 +351,10 @@ Com as duas chaves de voz, `KORA_TTS_PROVIDER=elevenlabs` ou `cartesia` escolhe 
 - `GET /skills` menu de skills; `GET /api/skills` lista; `POST /api/skills/{id}` liga/desliga e salva ajustes
   (`{"ativa": true, "ajustes": {...}}`); `POST /api/skills/{id}/conectar` devolve o endereço de login;
   `POST /api/skills/{id}/desconectar`; `GET /oauth/{id}/callback` volta do login. Só respondem em localhost.
+- `GET /api/aparelhos` cartões de marca, Matter, conta Tuya e motor; `GET /api/aparelhos/marcas?q=` busca;
+  `POST /api/aparelhos/buscar` Buscar dispositivos; `POST /api/aparelhos/matter/parear` (`{"codigo": "..."}`);
+  `POST /api/aparelhos/marca/{dominio}/ativar` e `GET|POST|DELETE /api/aparelhos/fluxo/{id}` telas das marcas.
+  Só respondem em localhost, como o resto do menu
 - `POST /api/lembretes/{id}/tocar` a caixinha viu um lembrete vencido no `/api/health` (campo `lembretes`):
   o servidor tira da lista e fala, no mesmo NDJSON dos pedidos
 - `GET /gravar` e `POST /api/gravar` gravações para treinar a wake word (ficam em `wakeword/dados/gravacoes/`, fora do git)
@@ -337,11 +400,15 @@ python tests/test_ar.py         # ar Gree simulado (firmware antigo e novo): ach
 python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)
 python tests/test_alexa_locais.py  # contas, conversões, datas e feriados, sorteios e hora em outras cidades
 python tests/test_alexa_web.py  # moedas, Wikipédia e notícias com os serviços simulados (sem internet)
+python tests/test_radio.py      # rádio (radio-browser simulado) e sons para dormir
 python tests/test_lembretes_listas.py  # lembretes (guardar, tocar na hora, reiniciar) e listas
+python tests/test_repetir.py   # alarmes e lembretes que repetem (todo dia, dias úteis, toda segunda...)
 python tests/test_musica.py     # Spotify simulado: login PKCE, tocar, pausar, sem aparelho, sem Premium
 python tests/test_bomdia_agenda.py  # rotina de bom dia e Google Agenda simulados
 python tests/test_casa_login.py # Home Assistant simulado: Conectar, login, renovar e desconectar
+python tests/test_aparelhos.py  # marcas e busca, Matter e nuvem Tuya simulados, telas das marcas, voz e rotas
 node tests/timers.test.js       # timers da caixinha: vários ao mesmo tempo, sobrevivem a recarregar
+node tests/midia.test.js        # rádio e sons da caixinha: reserva quando a rádio falha, desligar em X minutos
 python tests/test_nuvem_mock.py
 python tests/test_aprender.py   # rótulo automático, guardar/apagar, agenda e decisão de troca
 python tests/test_retreino.py   # retreino de verdade com trechos de teste (precisa só de numpy)

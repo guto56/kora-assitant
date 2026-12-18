@@ -19,6 +19,7 @@
   const { SileroVAD, EnergyVAD, Segmenter, FRAME_MS } = window.KoraVAD;
   const { WakeModel } = window.KoraWakeModel;
   const { Timers } = window.KoraTimers;
+  const { Midia } = window.KoraMidia;
   const $ = (id) => document.getElementById(id);
 
   const ARM_MS = 6000;          // "Kora" sozinho: espera o comando por 6 s
@@ -113,6 +114,9 @@
   }
 
   /* ---------------------------------------------------------------- timers e alarmes (ficam no aparelho) */
+  // rádio e sons (static/device/midia.js): antes dos timers, que já desenham a lista ao carregar
+  const midia = new Midia({ onChange: () => render(), log: (m) => log(m) });
+  midia.onFalha = (a) => { if (S.speaker) S.speaker.speakBrowser(`Não consegui tocar a rádio ${a.nome}.`); };
   const timers = new Timers({ onChange: () => renderTimers() });
   if (timers.missed.length) setTimeout(() => log(`Enquanto a página estava fechada acabou: ${timers.missed.map(Timers.label).join(", ")}.`), 0);
 
@@ -123,12 +127,26 @@
     const now = Date.now();
     const html = timers.items.map((i) => `<li class="${i.fim <= now ? "tocando" : ""}">${esc(Timers.label(i))}` +
       `<b>${i.fim <= now ? "tocando" : i.alarme ? new Date(i.fim).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : Timers.left(i, now)}</b>` +
-      `<button data-id="${esc(i.id)}" title="Cancelar">×</button></li>`).join("");
+      `<button data-id="${esc(i.id)}" title="Cancelar">×</button></li>`).join("") + midiaHtml(now);
     if (timersHtml !== html) { el.innerHTML = html; timersHtml = html; }   // roda a cada 0,5 s: só se mudou
+  }
+
+  /* ---------------------------------------------------------------- rádio e sons para dormir */
+  function midiaHtml(now) {
+    const e = midia.estado();
+    if (!e) return "";
+    const fim = e.ate ? `desliga em ${Timers.left({ fim: e.ate }, now)}` : "tocando";
+    return `<li>${esc(Midia.label(e))}<b>${fim}</b><button data-id="midia" title="Parar">×</button></li>`;
+  }
+  function midiaTick() {
+    midia.tick();
+    // enquanto a Kora ouve, fala ou um alarme toca, a rádio/o som fica baixinho
+    midia.duck(!!(S.capture || Date.now() < S.armedUntil || S.turn || (S.speaker && S.speaker.speaking) || timers.ringing().length));
   }
 
   let lastRing = 0;
   function timerTick() {
+    midiaTick();
     const started = timers.tick();
     if (started.length) { log(`Acabou: ${started.map(Timers.label).join(", ")}.`); render(); }
     const ringing = timers.ringing();
@@ -175,10 +193,11 @@
   /** O que a nuvem precisa saber do aparelho em cada pedido. */
   function estado() {
     return {
-      timers: timers.running().map(({ id, nome, alarme, fim }) => ({ id, nome, alarme, fim })),
+      timers: timers.running().map(({ id, nome, alarme, fim, repetir }) => ({ id, nome, alarme, fim, repetir })),
       tocando: timers.ringing().length > 0,
       falando: !!(S.speaker && S.speaker.speaking),
       conversa: liveOn(),
+      midia: midia.estado(),
     };
   }
 
@@ -189,8 +208,12 @@
     } else if (ev.tipo === "cancelar_timer") {
       timers.cancel(ev.ids);
     } else if (ev.tipo === "parar") {
-      stopRinging();
+      if (!stopRinging()) midia.parar();
       if (S.speaker) S.speaker.stop();
+    } else if (ev.tipo === "midia") {
+      if (ev.ordem === "som" || ev.ordem === "radio") midia.setVolume(settings.volume);
+      midia.aplicar(ev);
+      midiaTick();                       // já começa baixinho enquanto a Kora responde
     } else if (ev.tipo === "volume") {
       setVolume(ev.valor != null ? +ev.valor : settings.volume + (+ev.delta || 0));
     } else if (ev.tipo === "conversa") {
@@ -245,6 +268,8 @@
       S.speaker = new Speaker(S.ctx, $("player"));
       S.speaker.setVolume(settings.volume);
       S.speaker.onSpeaking = onSpeaking;
+      midia.ctx = S.ctx;
+      midia.buffers = {};
       S.mic = new Mic(S.ctx);
       await S.mic.start();
       S.ctx.resume().catch(() => {});
@@ -281,6 +306,8 @@
 
   function release() {
     interrupt();
+    midia.parar();
+    midia.ctx = null;
     Ear.stop();
     if (S.mic && S.mic.stream) S.mic.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
     if (S.ctx) { S.ctx.onstatechange = null; S.ctx.close().catch(() => {}); }
@@ -647,7 +674,7 @@
     const n = norm(text);
     if (!n) return false;
     if (STOP_RE.test(n)) {
-      interrupt(); stopRinging(); log("Parado por voz.");
+      interrupt(); if (!stopRinging()) midia.parar(); log("Parado por voz.");
       if (liveOn()) stopLive("encerrado por voz");
       return true;
     }
@@ -961,6 +988,7 @@
     settings.volume = Math.max(0.05, Math.min(1, Math.round(v * 20) / 20));
     save();
     if (S.speaker) S.speaker.setVolume(settings.volume);
+    midia.setVolume(settings.volume);
     $("volLabel").textContent = Math.round(settings.volume * 10);
     document.documentElement.style.setProperty("--vol", settings.volume);
     beep(700, 60);
@@ -1149,7 +1177,8 @@
   $("clearLog").onclick = () => { $("log").textContent = ""; };
   $("timers").onclick = (e) => {
     const id = e.target && e.target.dataset && e.target.dataset.id;
-    if (id) { timers.cancel([id]); render(); }
+    if (id === "midia") midia.parar();
+    else if (id) { timers.cancel([id]); render(); }
   };
   window.addEventListener("keydown", (e) => {
     if (e.target.closest && e.target.closest("select,input,textarea")) return;
