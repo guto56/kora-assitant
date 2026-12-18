@@ -95,6 +95,7 @@ class VoiceRequest(BaseModel):
     # Para a caixinha aprender o "Kora" com o uso (só valem com wake_check):
     wake_score: float | None = Field(None, ge=0, le=1)   # nota do modelo quando acordou
     wake_at: float | None = Field(None, ge=0, le=60)     # segundos, no áudio, em que o modelo acordou
+    wake_threshold: float | None = Field(None, ge=0, le=1)  # limiar da sensibilidade em uso quando acordou
     chrome_kora: bool | None = None                      # o Chrome (professor) ouviu "Kora"? None = não ouviu
     aprender: bool = True                                # False = não guardar este trecho
     estado: dict[str, Any] = {}
@@ -333,6 +334,13 @@ class _Empty(Exception):
     """A transcrição veio vazia (silêncio, ruído ou só "Kora")."""
 
 
+def modelo_confiante(nota: float | None, limiar: float | None) -> bool:
+    """O modelo acordou com folga acima do limiar da sensibilidade: confia nele sem conferir o texto."""
+    if nota is None:
+        return False
+    return nota >= (limiar if limiar is not None else config.WAKE_LIMIAR_PADRAO) + config.WAKE_MARGEM
+
+
 class _NoWake(Exception):
     """O modelo acordou, mas a fala transcrita não começa com "Kora"."""
 
@@ -455,11 +463,15 @@ async def kora_voice(req: VoiceRequest):
         cmd.text = strip_wake(cmd.text) or cmd.text
         return StreamingResponse(ndjson(cmd), media_type="application/x-ndjson",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    # Como a Alexa: quem decide é o modelo da caixinha. Com nota folgada acima do limiar, a nuvem
+    # não confere o "Kora" no texto (a transcrição às vezes come o nome ou escreve "Agora?").
+    # Só perto do limiar a transcrição precisa começar com "Kora".
+    wake_check = req.wake_check and not modelo_confiante(req.wake_score, req.wake_threshold)
     guardar = None
     if req.wake_check and req.aprender and aprender.ligado():
         def guardar(heard: str) -> None:
             aprender.registrar_disparo(wav, heard, req.wake_score, req.wake_at, req.chrome_kora)
-    return StreamingResponse(ndjson(cmd, wav, req.hint, req.wake_check, guardar), media_type="application/x-ndjson",
+    return StreamingResponse(ndjson(cmd, wav, req.hint, wake_check, guardar), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 

@@ -99,6 +99,15 @@ def check(provider: str) -> None:
         kinds = [e["t"] for e in events]
         assert "nowake" not in kinds and "audio" in kinds, kinds
         assert next(e for e in events if e["t"] == "sent")["d"].startswith("Agora são"), events
+        # a nuvem comeu o "Kora" (log de 18/12, 22:24): com o modelo folgado acima do limiar, responde
+        transcript["text"] = "Me lembra daqui a 10 segundos de lavar a louça."
+        r = await client.post("/api/kora/voz", json={**body, "wake_score": 0.84, "wake_threshold": 0.7})
+        kinds = [json.loads(x)["t"] for x in r.text.splitlines() if x.strip()]
+        assert "nowake" not in kinds and "sent" in kinds, kinds
+        # perto do limiar ainda confere o texto
+        r = await client.post("/api/kora/voz", json={**body, "wake_score": 0.72, "wake_threshold": 0.7})
+        kinds = [json.loads(x)["t"] for x in r.text.splitlines() if x.strip()]
+        assert "nowake" in kinds and "sent" not in kinds, kinds
 
     asyncio.run(run())
     print(f"{provider}: ok")
