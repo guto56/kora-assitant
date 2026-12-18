@@ -17,7 +17,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
-from .. import config
+from .. import config, rede
 from ..registry import Tool, registry
 from ..text import norm, tokens
 
@@ -115,7 +115,7 @@ class HomeAssistant:
         self._lock = asyncio.Lock()
 
     def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return rede.cliente(
             base_url=self.url or "http://127.0.0.1", timeout=6.0, auth=_Bearer(self),
             limits=httpx.Limits(keepalive_expiry=120), transport=self.transporte,
         )
