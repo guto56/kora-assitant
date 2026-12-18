@@ -18,10 +18,19 @@ if [ ! -x .venv/bin/python ]; then
   echo "Preparando o Python da Kora (só na primeira vez)…"
   python3 -m venv .venv || { echo "Precisa do python3 instalado."; exit 1; }
 fi
-REQ_HASH="$(cksum requirements.txt | cut -d' ' -f1)"
-if [ "$(cat .venv/.kora-req 2>/dev/null)" != "$REQ_HASH" ]; then
-  .venv/bin/pip install -q -r requirements.txt && echo "$REQ_HASH" > .venv/.kora-req
-fi
+# Se a instalação falhar (sem internet, por exemplo), tenta de novo antes de cada religada.
+garantir_requisitos() {
+  local h
+  h="$(cksum requirements.txt | cut -d' ' -f1)"
+  [ "$(cat .venv/.kora-req 2>/dev/null)" = "$h" ] && return 0
+  if .venv/bin/pip install -q -r requirements.txt; then
+    echo "$h" > .venv/.kora-req
+  else
+    echo "Não consegui instalar as peças da Kora agora (a internet caiu?). Tento de novo já já."
+    return 1
+  fi
+}
+garantir_requisitos
 # Para a Kora aprender o "Kora" com o uso (retreino de madrugada) ela precisa do numpy no .venv.
 # Confere toda vez que liga (e antes de religar o servidor), não só quando o arquivo muda: se uma
 # instalação antiga falhou no meio, esta refaz sozinha. Se falhar, a Kora funciona igual, só não
@@ -76,10 +85,18 @@ trap parar INT TERM
 # ---- servidor: religa sozinho se cair
 (
   while true; do
+    garantir_requisitos
     garantir_aprender
+    inicio=$SECONDS
     .venv/bin/python -m uvicorn server:app --host "$HOST" --port "$PORTA"
-    echo "O servidor caiu. Religando em 2 segundos…"
-    sleep 2
+    if [ $((SECONDS - inicio)) -lt 10 ]; then
+      # caiu logo ao ligar: espera mais, para não ficar religando sem parar
+      echo "O servidor não conseguiu ligar. Tento de novo em 15 segundos…"
+      sleep 15
+    else
+      echo "O servidor caiu. Religando em 2 segundos…"
+      sleep 2
+    fi
   done
 ) &
 PIDS="$!"
