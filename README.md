@@ -53,6 +53,8 @@ mudar os ajustes e conectar ou desconectar contas.
 | Listas | "coloca arroz e feijão na lista de compras", "o que tem na lista?", "tira o arroz da lista", "lista de tarefas" | nada: guardadas no servidor. Sem nome, é a lista de compras |
 | Clima | "como tá o tempo?", "vai chover amanhã?", "quantos graus em São Paulo?" | nada: Open-Meteo, grátis e sem conta. Cidade padrão Cuiabá, muda no menu ou em `KORA_CIDADE` |
 | Música (Spotify) | "toca Legião Urbana", "toca a playlist de rock", "pausa a música", "próxima", "que música é essa?" | conta Premium e um app seu no Spotify (passo a passo abaixo) |
+| Google Agenda | "o que eu tenho hoje?", "qual meu próximo compromisso?", "minha agenda de amanhã" | um cliente OAuth seu no Google Cloud (passo a passo abaixo). Só leitura |
+| Rotina bom dia | "bom dia", "como tá meu dia?" | nada: fala a hora e o clima. Com a Google Agenda conectada, também os compromissos de hoje |
 | Hora e data | "que horas são?", "que dia é hoje?" | nada |
 | Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | endereço e token do Home Assistant (passo a passo abaixo) |
 | Pesquisa na web | "quanto tá o dólar?" | `OPENROUTER_API_KEY` |
@@ -82,6 +84,26 @@ computador ou na TV.
 O login é OAuth com PKCE: a Kora não vê sua senha e o token fica só neste computador, em `.kora/`
 (fora do git). Também dá para pôr o Client ID no `.env` como `SPOTIFY_CLIENT_ID`. Para tirar o
 acesso, **Desconectar conta** no menu.
+
+### Conectar a Google Agenda
+
+A Kora lê a agenda com um acesso dela, só leitura, por um projeto seu no Google Cloud (grátis).
+
+1. Em [console.cloud.google.com](https://console.cloud.google.com) crie um projeto (ex.: Kora).
+2. **APIs e serviços > Biblioteca**: procure **Google Calendar API** e clique em **Ativar**.
+3. **Google Auth Platform** (tela de consentimento OAuth): tipo **Externo**, nome Kora e o seu e-mail.
+   Em **Público**, adicione o seu próprio Gmail como usuário de teste.
+4. **Clientes > Criar cliente**: tipo **Aplicativo da Web**. Em **URIs de redirecionamento autorizados**
+   coloque `http://127.0.0.1:8000/oauth/agenda/callback` (ou a sua porta).
+5. Copie o **ID do cliente** e a **Chave secreta do cliente**, cole no cartão Google Agenda do menu
+   **Skills**, salve e clique em **Conectar conta**. O Google avisa que o app não foi verificado:
+   é o seu próprio app, então é só ir em **Avançado** e continuar.
+
+Em modo de teste o Google derruba esse acesso a cada 7 dias, e aí é só clicar em Conectar conta de
+novo. Para não precisar, mude o app para **Em produção** na tela do Google Auth Platform (ele
+continua só seu; o aviso de app não verificado continua aparecendo no login). O token e a chave
+secreta ficam só neste computador, em `.kora/`. Também dá para pôr `GOOGLE_CLIENT_ID` e
+`GOOGLE_CLIENT_SECRET` no `.env`.
 
 ### Conectar o Home Assistant
 
@@ -176,6 +198,7 @@ python tests/test_skills.py     # skills, menu, timers, comandos, casa e modo co
 python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)
 python tests/test_lembretes_listas.py  # lembretes (guardar, tocar na hora, reiniciar) e listas
 python tests/test_musica.py     # Spotify simulado: login PKCE, tocar, pausar, sem aparelho, sem Premium
+python tests/test_bomdia_agenda.py  # rotina de bom dia e Google Agenda simulados
 node tests/timers.test.js       # timers da caixinha: vários ao mesmo tempo, sobrevivem a recarregar
 python tests/test_nuvem_mock.py
 python tests/test_aprender.py   # rótulo automático, guardar/apagar, agenda e decisão de troca

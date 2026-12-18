@@ -251,8 +251,8 @@ async def iniciar() -> None:
 
 
 def carregar() -> None:
-    from . import casa, clima, comandos, conversa, hora, lembretes, listas, musica, pesquisa, timers
-    for mod in (comandos, timers, lembretes, listas, clima, musica, hora, casa, pesquisa, conversa):
+    from . import agenda, bomdia, casa, clima, comandos, conversa, hora, lembretes, listas, musica, pesquisa, timers
+    for mod in (comandos, timers, lembretes, listas, clima, musica, agenda, bomdia, hora, casa, pesquisa, conversa):
         registrar(mod.SKILL)
 
 
