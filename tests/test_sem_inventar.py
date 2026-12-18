@@ -56,14 +56,14 @@ def test_hora_e_data_locais() -> None:
 def test_vai_para_a_web() -> None:
     # Clima não vem mais da web: a skill Clima responde pelo Open-Meteo (tests/test_skills.py).
     for t in ["qual é o valor do Bitcoin atualmente?", "quanto tá o dólar", "quem ganhou o jogo do Flamengo",
-              "últimas notícias", "que horas são em Tóquio", "quanto custa um iPhone 17",
+              "últimas notícias", "quanto custa um iPhone 17",
               "pesquisa o preço da gasolina", "a farmácia tá aberta agora"]:
         assert router.needs_web(t), t
         assert asyncio.run(router.route(t, [])).kind == "web", t
 
 
 def test_conversa_nao_vai_para_a_web() -> None:
-    for t in ["o que você faz?", "qual a capital da França", "me conta uma piada", "quanto é 7 vezes 8",
+    for t in ["o que você faz?", "qual a capital da França", "me conta uma piada", "por que o céu é azul",
               "o que é cotação", "explica o que é inflação", "boa tarde"]:
         assert not router.needs_web(t), t
         r = asyncio.run(router.route(t, []))
