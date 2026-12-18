@@ -267,6 +267,11 @@ def gerar_vozes(args):
         rng = random.Random(args.seed * 1000 + SEMENTE_SPLIT[split] + (len(antes["pos"]) * 7919 if antes else 0))
         jobs = _jobs(split, q, rng, plano, pn, mistura, args.frac_frase if split != "teste" else 0.0)
         todos = [(g, j) for g, lista in jobs.items() for j in lista]
+        if split == "treino" and tem_espeak and args.extra_espeak and not args.acrescentar and mistura.get("espeak", 1) < 1:
+            # o espeak é rápido: mais falas dele dão mais variedade de sotaque/velocidade quase de graça
+            n = args.extra_espeak
+            extra = _jobs(split, dict(pos=n, par=n * 7 // 8, fra=n // 2, cmd=0), rng, plano, pn, {"espeak": 1.0}, args.frac_frase)
+            todos += [(g, j) for g, lista in extra.items() for j in lista]
         t0 = time.time()
         res = _sintetizar_tudo([j for _, j in todos], args.procs, pasta)
         out = {"pos": [], "pos_fim": [], "pos_fonte": [], "par": [], "fra": [], "cmd": []}
@@ -676,7 +681,10 @@ def gerar_features(args):
         extras = [e.replace(".npz", f"{suf}.npz") for e in extras]
         feat = DADOS / f"feat_{base_split}{suf}.npz"
         refazer = args.refazer_teste if split.startswith("teste") else args.refazer
-        if feat.exists() and all((DADOS / e).exists() for e in extras) and not refazer:
+        velho = feat.exists() and feat.stat().st_mtime < (DADOS / f"vozes_{split}.pkl").stat().st_mtime
+        if velho:
+            log(f"{split}: as vozes mudaram depois das features: calculando de novo")
+        if feat.exists() and all((DADOS / e).exists() for e in extras) and not refazer and not velho:
             log(f"{split}: já calculado (use --refazer{'-teste' if split.startswith('teste') else ''} para calcular de novo)")
             continue
         vozes = carregar_vozes(split)
@@ -867,6 +875,24 @@ class MLP:
 
 
 def treinar(args):
+    """Treina --comissao modelos com sementes diferentes e junta num só (a média das notas deles):
+    erra menos que um sozinho e continua sendo o mesmo tipo de rede."""
+    if args.comissao <= 1:
+        return _treinar_um(args, args.seed, Path(args.saida))
+    from juntar_modelos import juntar
+    saida = Path(args.saida)
+    partes = []
+    for k in range(args.comissao):
+        p = DADOS / f"comissao_{k}.onnx"
+        log(f"modelo {k + 1} de {args.comissao}")
+        _treinar_um(args, args.seed + k, p)
+        partes.append(p)
+    saida.parent.mkdir(parents=True, exist_ok=True)
+    juntar(saida, partes)
+    log(f"comissão de {args.comissao} modelos gravada em {saida} ({saida.stat().st_size // 1024} KB)")
+
+
+def _treinar_um(args, semente: int, saida: Path):
     tr = np.load(DADOS / "feat_treino.npz")
     va = np.load(DADOS / "feat_val.npz")
     Xt, yt = tr["X"].reshape(len(tr["X"]), -1).astype(np.float32), tr["y"].astype(np.float32)
@@ -884,7 +910,7 @@ def treinar(args):
     vneg = np.load(DADOS / "fluxo_neg_val.npz") if (DADOS / "fluxo_neg_val.npz").exists() else None
     Xvs = janelas_do_fluxo(vneg["E"], 1) if vneg is not None else None
     log(f"treino {len(Xt)} ({int(yt.sum())} Kora) · val {len(Xv)} ({int(yv.sum())} Kora)")
-    rng = np.random.default_rng(args.seed)
+    rng = np.random.default_rng(semente)
     net = MLP(rng, h=args.oculta)
     net.mu, net.sd = Xt.mean(0), Xt.std(0) + 1e-3
     peso_neg = args.peso_neg * yt.sum() / max(1, (1 - yt).sum())
@@ -933,7 +959,6 @@ def treinar(args):
             if sem_melhora >= args.paciencia:
                 break
     net.p = melhor_p
-    saida = Path(args.saida)
     saida.parent.mkdir(parents=True, exist_ok=True)
     net.exportar(saida)
     # confere que o ONNX dá o mesmo que o numpy
@@ -980,7 +1005,7 @@ def _medir(sess, suf: str) -> dict | None:
     marcas = pos["marcas"]
     y = te["y"]
     res = {"horas_sem_kora": round(horas, 2), "kora_no_fluxo": int(len(marcas)), "limiares": {}}
-    grade = (0.2, 0.3, 0.4, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.93, 0.95, 0.97)
+    grade = (0.2, 0.3, 0.4, 0.45, 0.5, 0.55, 0.6, 0.62, 0.65, 0.67, 0.7, 0.72, 0.75, 0.8, 0.85, 0.88, 0.9, 0.93, 0.95, 0.97)
     for lim, seg in [(l, k) for k in (1, 2) for l in grade]:
         fp = len(detectar(sn, lim, seg)) / horas
         d = detectar(sp, lim, seg)
@@ -1052,14 +1077,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("etapa", choices=["vozes", "features", "treinar", "avaliar", "tudo", "notas"])
     ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--n-pos", type=int, default=9000, help="falas 'Kora' sintéticas no treino")
-    ap.add_argument("--n-par", type=int, default=7000, help="palavras parecidas no treino")
-    ap.add_argument("--n-fra", type=int, default=4000, help="frases comuns no treino")
+    ap.add_argument("--n-pos", type=int, default=6000, help="falas 'Kora' sintéticas no treino")
+    ap.add_argument("--n-par", type=int, default=5000, help="palavras parecidas no treino")
+    ap.add_argument("--n-fra", type=int, default=3000, help="frases comuns no treino")
     ap.add_argument("--copias-pos", type=int, default=3, help="versões aumentadas de cada 'Kora'")
     ap.add_argument("--copias-neg", type=int, default=2)
     ap.add_argument("--vozes", default=str(V.PASTA), help="pasta das vozes neurais (python wakeword/baixar_vozes.py)")
     ap.add_argument("--frac-kokoro", type=float, default=0.4, help="fração das falas de treino feitas pelo Kokoro")
     ap.add_argument("--frac-piper", type=float, default=0.3, help="fração das falas de treino feitas pelo Piper")
+    ap.add_argument("--extra-espeak", type=int, default=4000, help="'Kora' a mais só do espeak no treino (é rápido)")
     ap.add_argument("--frac-frase", type=float, default=0.3, help="fração dos 'Kora' ditos junto com um comando")
     ap.add_argument("--procs", type=int, default=max(1, min(3, (os.cpu_count() or 2) - 1)),
                     help="processos em paralelo (no Mac, só a síntese das vozes roda em paralelo)")
@@ -1068,19 +1094,20 @@ def main():
     ap.add_argument("--refazer-teste", action="store_true", help="gera de novo os conjuntos de teste (normalmente fixos)")
     ap.add_argument("--avaliacao", help="onde gravar a avaliação (padrão: ao lado do modelo)")
     ap.add_argument("--gravacoes", help="pasta com gravações reais (<pessoa>/kora/*.wav, <pessoa>/outras/*.wav)")
-    ap.add_argument("--epocas", type=int, default=40)
+    ap.add_argument("--epocas", type=int, default=60)
     ap.add_argument("--lote", type=int, default=512)
-    ap.add_argument("--oculta", type=int, default=96, help="tamanho das camadas do classificador")
+    ap.add_argument("--comissao", type=int, default=3, help="quantos modelos treinar e juntar num só")
+    ap.add_argument("--oculta", type=int, default=192, help="tamanho das camadas do classificador")
     ap.add_argument("--lr", type=float, default=1e-3)
-    ap.add_argument("--dropout", type=float, default=0.3)
+    ap.add_argument("--dropout", type=float, default=0.4)
     ap.add_argument("--peso-neg", type=float, default=3.0, help="quanto um falso disparo pesa mais que perder um Kora")
     ap.add_argument("--peso-dificeis", type=float, default=4.0, help="quanto a mais pesam as negativas que o modelo erra")
-    ap.add_argument("--ruido-emb", type=float, default=0.0, help="ruído nos embeddings durante o treino (fração do desvio)")
-    ap.add_argument("--paciencia", type=int, default=8, help="épocas sem melhorar na validação antes de parar")
+    ap.add_argument("--ruido-emb", type=float, default=0.3, help="ruído nos embeddings durante o treino (fração do desvio)")
+    ap.add_argument("--paciencia", type=int, default=15, help="épocas sem melhorar na validação antes de parar")
     ap.add_argument("--sem-dificeis", action="store_true", help="não reforça as negativas que o modelo erra (decora menos as vozes do treino)")
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--refazer", action="store_true", help="calcula de novo as features que já existem")
-    ap.add_argument("--horas-neg", type=float, default=4.0, help="horas de fala sem Kora para negativos de treino")
+    ap.add_argument("--horas-neg", type=float, default=6.0, help="horas de fala sem Kora para negativos de treino")
     ap.add_argument("--saida", default=str(AQUI.parent / "static" / "device" / "models" / "kora.onnx"))
     ap.add_argument("--wavs", nargs="*", help="arquivos extras para testar (ex.: tests/fixtures/*.wav)")
     ap.add_argument("--dados", default=str(DADOS), help="pasta dos dados intermediários (fora do git)")

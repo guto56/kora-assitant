@@ -70,19 +70,32 @@ O modelo é fraco ainda: o espeak tem pouca variedade de vozes e o modelo aprend
 
 ## Treinar de novo no Mac
 
+Não precisa de Homebrew: o Kokoro e o Piper vêm do pip, e as vozes são baixadas por um script.
+
 ```bash
-brew install espeak-ng
 cd kora-assitant
 python3 -m venv .venv-ww && source .venv-ww/bin/activate
 pip install -r wakeword/requirements.txt
-python wakeword/kora_ww.py tudo --n-pos 5000 --n-par 5000 --n-fra 4000 --epocas 60
+python wakeword/baixar_vozes.py          # uma vez: ~700 MB em wakeword/dados/vozes/
+python wakeword/kora_ww.py tudo
 ```
 
-Demora uns 30 a 60 minutos e usa uns 10 GB de memória. No fim ele grava `static/device/models/kora.onnx`
-e `kora.avaliacao.json` (os números). Recarregue a página da Kora e pronto.
+O `tudo` faz as quatro etapas com os valores usados no modelo atual (vozes, features, treinar uma
+"comissão" de 3 modelos e juntar, avaliar). No fim ele grava `static/device/models/kora.onnx` e
+`kora.avaliacao.json` (os números). Recarregue a página da Kora e pronto.
+
+- Precisa de um Python que tenha `onnxruntime` no pip (o 3.12 ou 3.13 servem; no 3.15 pode ainda não ter).
+  O aprendizado com o uso (mais abaixo) não precisa disso: ele roda só com numpy.
+- O **espeak-ng é opcional**. Sem ele o treino usa só Kokoro e Piper e o teste espeak/MBROLA é pulado
+  (só sai o número do teste neural). Com ele (Linux: `apt install espeak-ng mbrola mbrola-br1 mbrola-br3
+  mbrola-br4`), o treino junta mais 4 mil "Kora" do espeak, que são rápidos de gerar.
+- Tempo: o que mais demora é o Kokoro falar (umas 15 mil falas). Aqui, com 3 processos, foram ~1 h de
+  vozes, ~20 min de features e ~15 min de treino. No Mac a síntese também roda em paralelo, mas as
+  features rodam num processo só (mais lento). Memória: uns 6 GB.
 
 Etapas separadas, se quiser refazer só uma parte: `vozes`, `features`, `treinar`, `avaliar`.
-Os dados intermediários ficam em `wakeword/dados/` (fora do git).
+Os dados intermediários ficam em `wakeword/dados/` (fora do git). Os dois conjuntos de teste são gerados
+uma vez só e reaproveitados (use `--refazer-teste` para gerar de novo).
 
 ## Gravar a sua voz e a da família (o que mais melhora)
 
@@ -92,7 +105,7 @@ Os dados intermediários ficam em `wakeword/dados/` (fora do git).
 3. Treine de novo com as gravações:
 
 ```bash
-python wakeword/kora_ww.py tudo --n-pos 5000 --n-par 5000 --n-fra 4000 --epocas 60 --gravacoes wakeword/dados/gravacoes
+python wakeword/kora_ww.py tudo --gravacoes wakeword/dados/gravacoes
 ```
 
 Também dá para gravar em qualquer app e salvar WAV nesta estrutura:
@@ -100,14 +113,6 @@ Também dá para gravar em qualquer app e salvar WAV nesta estrutura:
 `wakeword/dados/gravacoes/<pessoa>/outras/*.wav` (qualquer outra coisa).
 
 Se estiver disparando sozinho com alguma coisa (a TV, um nome), grave essa coisa em `outras` e treine de novo.
-
-## Vozes melhores (opcional)
-
-Com vozes neurais do Piper o modelo fica mais robusto. Baixe vozes `.onnx` + `.onnx.json` do Piper
-(ex.: `pt_BR-faber-medium`, `pt_BR-cadu-medium`, `pt_BR-jeff-medium`, `pt_BR-edresson-low` e,
-para variedade, `en_US-libritts_r-medium`), coloque numa pasta e rode com `--piper <pasta>`
-(precisa de `pip install piper-tts`). Isso não foi testado aqui porque o ambiente de treino não
-tinha acesso a esses downloads.
 
 ## Aprender com o uso (sozinho)
 
@@ -172,5 +177,7 @@ com as mesmas vozes, os mesmos ruídos e as mesmas gravações da família.
 
 - `melspectrogram.onnx` e `embedding_model.onnx`: openWakeWord / Google, Apache-2.0
   (`static/device/models/LICENSE-openwakeword.txt`)
+- Kokoro (Apache-2.0) e as vozes Piper (CC BY, CC BY-SA, CC0, domínio público): detalhes de cada uma em
+  [LICENCAS-VOZES.md](LICENCAS-VOZES.md). Nenhum áudio vai para o git.
 - vozes MBROLA: livres só para uso não comercial. O `kora.onnx` não guarda áudio, mas se um dia
-  for vender o aparelho, treine sem `mbrola` (é só não instalar) ou com Piper e gravações próprias.
+  for vender o aparelho, treine sem `mbrola` (é só não instalar) ou só com Kokoro, Piper e gravações próprias.
