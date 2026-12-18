@@ -18,6 +18,7 @@
   const { Mic, Speaker, encodeWav, bytesToB64, b64ToBytes, earcon } = window.KoraAudio;
   const { SileroVAD, EnergyVAD, Segmenter, FRAME_MS } = window.KoraVAD;
   const { WakeModel } = window.KoraWakeModel;
+  const { Timers } = window.KoraTimers;
   const $ = (id) => document.getElementById(id);
 
   const ARM_MS = 6000;          // "Kora" sozinho: espera o comando por 6 s
@@ -74,6 +75,7 @@
     .replace(/[^\w\s%]/g, " ").replace(/\s+/g, " ").trim();
 
   const LABELS = {
+    ringing: "Tocando: diga “Kora, para” ou aperte o botão",
     off: "Desligada", boot: "Ligando…", idle: "Diga “Kora”", armed: "Pode falar…", followup: "Pode responder…",
     capturing: "Ouvindo…", thinking: "Pensando…", speaking: "Falando…", muted: "Microfone desligado", error: "Erro",
     offline: "Sem conexão com o servidor, tentando de novo…", locked: "Toque em qualquer lugar para liberar o som",
@@ -84,6 +86,7 @@
     if (S.soundLocked) return "locked";
     if (S.muted) return "muted";
     if (S.capture) return "capturing";
+    if (timers.ringing().length && !S.turn && !(S.speaker && S.speaker.speaking)) return "ringing";
     if (S.speaker && S.speaker.speaking) return "speaking";
     if (S.turn) return "thinking";
     if (Date.now() < S.armedUntil) return "armed";
@@ -93,8 +96,73 @@
   function render() {
     const st = state();
     document.body.dataset.state = st;
-    $("status").textContent = st === "error" ? S.error : LABELS[st];
+    $("status").textContent = st === "error" ? S.error
+      : st === "ringing" ? `${timers.ringing().map(Timers.label).join(", ")}: diga “Kora, para” ou aperte o botão`
+      : LABELS[st];
     $("power").textContent = S.wantOn ? "Desligar" : "Ligar a Kora";
+    renderTimers();
+  }
+
+  /* ---------------------------------------------------------------- timers e alarmes (ficam no aparelho) */
+  const timers = new Timers({ onChange: () => renderTimers() });
+  if (timers.missed.length) setTimeout(() => log(`Enquanto a página estava fechada acabou: ${timers.missed.map(Timers.label).join(", ")}.`), 0);
+
+  function renderTimers() {
+    const el = $("timers");
+    if (!el) return;
+    const now = Date.now();
+    el.innerHTML = timers.items.map((i) => `<li class="${i.fim <= now ? "tocando" : ""}">${esc(Timers.label(i))}` +
+      `<b>${i.fim <= now ? "tocando" : i.alarme ? new Date(i.fim).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : Timers.left(i, now)}</b>` +
+      `<button data-id="${esc(i.id)}" title="Cancelar">×</button></li>`).join("");
+  }
+
+  let lastRing = 0;
+  function timerTick() {
+    const started = timers.tick();
+    if (started.length) { log(`Acabou: ${started.map(Timers.label).join(", ")}.`); render(); }
+    const ringing = timers.ringing();
+    if (!ringing.length || !S.ctx) return;
+    // enquanto alguém fala com a Kora o alarme fica quieto, para ela conseguir ouvir o "para"
+    if (S.capture || Date.now() < S.armedUntil || S.turn || (S.speaker && S.speaker.speaking)) return;
+    const now = Date.now();
+    if (now - lastRing < 1400) return;
+    lastRing = now;
+    const vol = Math.max(0.35, settings.volume);
+    const alarme = ringing.some((i) => i.alarme);
+    earcon(S.ctx, alarme ? 660 : 880, 160, vol);
+    setTimeout(() => earcon(S.ctx, alarme ? 880 : 880, 160, vol), 260);
+    if (alarme) setTimeout(() => earcon(S.ctx, 990, 200, vol), 520);
+  }
+
+  function stopRinging() {
+    const r = timers.stopRinging();
+    if (r.length) log(`Parado: ${r.map(Timers.label).join(", ")}.`);
+    render();
+    return r.length > 0;
+  }
+
+  /** O que a nuvem precisa saber do aparelho em cada pedido. */
+  function estado() {
+    return {
+      timers: timers.running().map(({ id, nome, alarme, fim }) => ({ id, nome, alarme, fim })),
+      tocando: timers.ringing().length > 0,
+      falando: !!(S.speaker && S.speaker.speaking),
+    };
+  }
+
+  function applyAction(ev) {
+    if (ev.tipo === "timer") {
+      const it = timers.add(ev);
+      if (it) log(`${Timers.label(it)}: ${it.alarme ? "às " + new Date(it.fim).toLocaleTimeString("pt-BR") : Timers.left(it, Date.now())}.`);
+    } else if (ev.tipo === "cancelar_timer") {
+      timers.cancel(ev.ids);
+    } else if (ev.tipo === "parar") {
+      stopRinging();
+      if (S.speaker) S.speaker.stop();
+    } else if (ev.tipo === "volume") {
+      setVolume(ev.valor != null ? +ev.valor : settings.volume + (+ev.delta || 0));
+    }
+    render();
   }
 
   /* ---------------------------------------------------------------- histórico (30 min, como a página clássica) */
@@ -348,10 +416,12 @@
     const open = now < S.armedUntil || (now < S.followUpUntil && !S.speaker.speaking);
     if (open) {
       // já chamaram a Kora (ou ela perguntou algo): esta fala é o comando
+      const conversa = now >= S.armedUntil;   // modo conversa: ninguém disse "Kora"
       const wakeAudio = now < S.armedUntil ? S.wakeAudio : null;
       const wakeMeta = wakeAudio ? S.wakeMeta : null;
       S.armedUntil = 0; S.followUpUntil = 0; S.wakeAudio = null; S.wakeMeta = null;
       startCapture(ev.start, "", true);
+      S.capture.conversa = conversa;
       if (wakeAudio) Object.assign(S.capture, { wakeAudio, wakeMeta, verify: true });
     }
     render();
@@ -517,7 +587,7 @@
   function localIntent(text) {
     const n = norm(text);
     if (!n) return false;
-    if (STOP_RE.test(n)) { interrupt(); log("Parado por voz."); return true; }
+    if (STOP_RE.test(n)) { interrupt(); stopRinging(); log("Parado por voz."); return true; }
     let m = n.match(/^(?:volume|volume no|volume em|volume para) (\d{1,3})$/);
     if (m) { setVolume(+m[1] <= 10 ? +m[1] / 10 : +m[1] / 100); return true; }
     if (/^(aumenta|sobe|aumentar)( o)? (volume|som)$|^mais alto$/.test(n)) { setVolume(settings.volume + 0.2); return true; }
@@ -556,12 +626,13 @@
       // sem transcrição na nuvem: espera um pouco o Chrome terminar de entender
       for (let i = 0; i < 12 && !norm(c.hint); i++) await new Promise((r) => setTimeout(r, 100));
       if (!norm(c.hint)) { log("Não entendi o comando."); beep(440, 120); S.speaker.duck(false); render(); return; }
-      return send({ text: c.hint }, "/api/kora", c.hint, tEnd);
+      return send({ text: c.hint, conversa: !!c.conversa }, "/api/kora", c.hint, tEnd);
     }
     if (frames.length < 4) { log("Fala curta demais."); S.speaker.duck(false); render(); return; }
     const wav = encodeWav(frames);
     log(`Áudio: ${(frames.length * FRAME_MS / 1000).toFixed(1)} s, ${Math.round(wav.length / 1024)} KB.`);
-    return send({ audio: bytesToB64(wav), hint: c.hint, wake_check: !!c.verify, ...learn }, "/api/kora/voz", c.hint || "(áudio)", tEnd);
+    return send({ audio: bytesToB64(wav), hint: c.hint, wake_check: !!c.verify, conversa: !!c.conversa, ...learn },
+                "/api/kora/voz", c.hint || "(áudio)", tEnd);
   }
 
   /* ---------------------------------------------------------------- aprender o "Kora" com o uso */
@@ -690,7 +761,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: turn.controller.signal,
-        body: JSON.stringify({ ...body, history: History.get(), tts: "server", audio_format: "pcm" }),
+        body: JSON.stringify({ ...body, estado: estado(), history: History.get(), tts: "server", audio_format: "pcm" }),
       });
       if (!res.ok || !res.body) {
         let msg = "HTTP " + res.status;
@@ -728,6 +799,13 @@
             $("heard").textContent = "(ignorado)";
             log(`Falso disparo: a nuvem ouviu “${ev.d || "nada"}”, sem “Kora” no começo. Ignorei.`);
             beep(440, 80);
+          } else if (ev.t === "acao") {
+            applyAction(ev);
+          } else if (ev.t === "ignorado") {
+            // modo conversa: o que ouviu não era para ela (silêncio, ruído, conversa da sala)
+            turn.nowake = true;
+            $("heard").textContent = "(ignorado)";
+            log(`Modo conversa: ignorei “${ev.d || "silêncio"}”.`);
           } else if (ev.t === "meta") {
             log(`rota: ${ev.route}${ev.tools && ev.tools.length ? " · tools: " + ev.tools.join(", ") : ""}`);
           } else if (ev.t === "tool") {
@@ -777,13 +855,21 @@
     if (!on) {
       S.speakingEndedAt = Date.now();
       const asked = /\?\s*$/.test(S.lastReply);
-      if (settings.followUp === "always" || (settings.followUp === "question" && asked)) {
-        S.followUpUntil = Date.now() + FOLLOW_UP_MS;
-        setTimeout(render, FOLLOW_UP_MS + 50);
+      const conv = conversaCfg();
+      if (conv.ativa && (conv.quando === "sempre" || asked)) {
+        S.followUpUntil = Date.now() + conv.ms;
+        setTimeout(render, conv.ms + 50);
       }
       S.speaker.duck(false);
     }
     render();
+  }
+
+  /** Modo conversa (menu Skills): depois de responder, continua ouvindo uns segundos sem "Kora". */
+  function conversaCfg() {
+    const c = S.health && S.health.skills && S.health.skills.conversa;
+    if (!c) return { ativa: true, quando: "pergunta", ms: FOLLOW_UP_MS };   // servidor antigo: como antes
+    return { ativa: !!c.ativa, quando: c.quando, ms: (+c.segundos || 6) * 1000 };
   }
 
   /* ---------------------------------------------------------------- botões físicos */
@@ -798,6 +884,7 @@
 
   function action() {
     if (!S.on) return powerOn();
+    if (timers.ringing().length) return stopRinging();
     if (S.turn || S.speaker.speaking) return interrupt();
     if (S.capture) return finish({ start: S.capture.from, end: S.mic.index, ms: 0 });
     beep(880, 90);
@@ -863,7 +950,6 @@
     });
     bind("endSel", "endSilence", () => S.seg && S.seg.configure({ endSilenceMs: +settings.endSilence }));
     bind("soundSel", "wakeSound");
-    bind("followSel", "followUp");
     bind("aprendSel", "aprender", () => { if (S.on) { Ear.stop(); Ear.start(); } });
     $("aprendTreinar").onclick = (e) => aprenderAcao(e.target, async () => {
       const j = await (await fetch("/api/aprender/treinar", { method: "POST" })).json();
@@ -887,6 +973,10 @@
   $("volUp").onclick = () => setVolume(settings.volume + 0.1);
   $("volDown").onclick = () => setVolume(settings.volume - 0.1);
   $("clearLog").onclick = () => { $("log").textContent = ""; };
+  $("timers").onclick = (e) => {
+    const id = e.target && e.target.dataset && e.target.dataset.id;
+    if (id) { timers.cancel([id]); render(); }
+  };
   window.addEventListener("keydown", (e) => {
     if (e.target.closest && e.target.closest("select,input,textarea")) return;
     if (e.code === "Space") { e.preventDefault(); action(); }
@@ -896,6 +986,7 @@
   $("volLabel").textContent = Math.round(settings.volume * 10);
   document.documentElement.style.setProperty("--vol", settings.volume);
   setInterval(render, 500);
+  setInterval(timerTick, 250);
   render();
   loadHealth();
   powerOn();                       // liga sozinha ao abrir ou recarregar
@@ -905,5 +996,5 @@
   navigator.mediaDevices && navigator.mediaDevices.addEventListener &&
     navigator.mediaDevices.addEventListener("devicechange", () => setTimeout(watchdog, 500));
 
-  window.KoraDevice = { S, settings, powerOn, powerOff, action, finish, send };   // para depurar no console
+  window.KoraDevice = { S, settings, timers, powerOn, powerOff, action, finish, send };   // para depurar no console
 })();

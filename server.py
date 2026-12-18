@@ -27,12 +27,12 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Literal
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from kora import aprender, config, llm, router, stt, tts
+from kora import aprender, config, llm, router, skills, stt, tts
 from kora.integrations import homeassistant, mcp_bridge, webhooks
 from kora.integrations.homeassistant import ha
 from kora.registry import registry
@@ -50,6 +50,7 @@ MAX_TOOL_ROUNDS = 3
 async def lifespan(_app: FastAPI):
     router.register_builtin()
     homeassistant.register()
+    await skills.iniciar()  # aplica o que foi salvo no menu Skills (ex.: Home Assistant)
     webhooks.register()
     await mcp_bridge.start()
     log.info("model=%s fallbacks=%s reasoning=%s tools=%s", config.OPENROUTER_MODEL,
@@ -75,6 +76,10 @@ class CommandRequest(BaseModel):
     history: list[dict[str, str]] = []
     tts: Literal["server", "browser"] = "server"
     audio_format: Literal["mp3", "pcm"] = "mp3"  # a caixinha pede "pcm"
+    # O que está acontecendo na caixinha: timers correndo, se algo está tocando/falando.
+    estado: dict[str, Any] = {}
+    # True: veio do modo conversa (sem "Kora"); fala vazia ou que não é para ela é ignorada calada.
+    conversa: bool = False
 
 
 class VoiceRequest(BaseModel):
@@ -91,6 +96,8 @@ class VoiceRequest(BaseModel):
     wake_at: float | None = Field(None, ge=0, le=60)     # segundos, no áudio, em que o modelo acordou
     chrome_kora: bool | None = None                      # o Chrome (professor) ouviu "Kora"? None = não ouviu
     aprender: bool = True                                # False = não guardar este trecho
+    estado: dict[str, Any] = {}
+    conversa: bool = False
 
 
 # ---------------------------------------------------------------- TTS pump
@@ -274,17 +281,24 @@ async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint:
                 raise _NoWake(heard)
             # "Kora, acende a luz" -> "acende a luz"; só "Kora" -> pede de novo
             req.text = strip_wake(heard)
+            if req.conversa and not para_kora(req.text):
+                raise _Ignorado(heard)
             if not req.text:
                 route_kind = "vazio"
                 raise _Empty()
-        r = await router.route(req.text, req.history)
+        elif req.conversa and not para_kora(req.text):
+            raise _Ignorado(req.text)
+        r = await router.route(req.text, req.history, req.estado)
         route_kind = r.kind
         emit({"t": "meta", "route": r.kind, "tools": [t.name for t in r.tools]})
-        if r.reply:
-            say(r.reply)
+        for acao in r.acoes:
+            emit({"t": "acao", **acao})
+        if r.kind == "local":
+            if r.reply:
+                say(r.reply)
         else:
             await llm_turn(req, r, say, emit, timings, t0)
-        if not spoken:
+        if not spoken and not r.acoes:
             say(FALLBACK_EMPTY)
     except asyncio.CancelledError:
         if pump:
@@ -292,6 +306,10 @@ async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint:
         raise
     except _Empty:
         say(FALLBACK_EMPTY)
+    except _Ignorado as ig:
+        # Modo conversa: silêncio, ruído ou conversa da sala. Fica quieta.
+        route_kind = "ignorado"
+        emit({"t": "ignorado", "d": str(ig)})
     except _NoWake as nw:
         # Segunda checagem: o modelo achou que ouviu "Kora", mas a transcrição não começa com o nome.
         route_kind = "sem_kora"
@@ -316,6 +334,26 @@ class _Empty(Exception):
 
 class _NoWake(Exception):
     """O modelo acordou, mas a fala transcrita não começa com "Kora"."""
+
+
+class _Ignorado(Exception):
+    """Modo conversa: o que foi ouvido não parece ser um pedido para a Kora."""
+
+
+# Modo conversa: o que a transcrição devolve para ruído ou silêncio, e interjeições soltas.
+_RUIDO_RE = re.compile(r"^(?:(?:h+m+|a+h+|e+h+|o+h+|u+h+|hum+|aham|uhum|ah+|eh+|oh+|ai+|ui+|tsc|psiu|ha+|rs+|kkk+|"
+                       r"\.+|…|\[[^\]]*\]|\([^)]*\)|musica|risos|silencio|obrigad[oa] por assistir\w*|"
+                       r"legendas? (?:pela|por) .*|inscreva se.*)\s*)+$")
+
+
+def para_kora(texto: str) -> bool:
+    """No modo conversa a Kora ouve sem o nome. Isto separa um pedido de verdade de silêncio,
+    ruído ou "hm". O VAD da caixinha já cortou o resto."""
+    from kora.text import norm
+    t = norm(texto).strip(" .,!?")
+    if len(t) < 2 or _RUIDO_RE.match(t):
+        return False
+    return True
 
 
 async def ndjson(req: CommandRequest, wav: bytes | None = None, hint: str = "",
@@ -369,7 +407,8 @@ async def kora_voice(req: VoiceRequest):
     use_stt = stt.PROVIDER != "navegador"
     if not use_stt and not req.hint.strip():
         raise HTTPException(400, "sem transcrição no servidor e sem texto do navegador")
-    cmd = CommandRequest(text=req.hint.strip() or "…", history=req.history, tts=req.tts, audio_format=req.audio_format)
+    cmd = CommandRequest(text=req.hint.strip() or "…", history=req.history, tts=req.tts, audio_format=req.audio_format,
+                         estado=req.estado, conversa=req.conversa)
     if not use_stt:  # só o texto do navegador: mesmo caminho do /api/kora
         cmd.text = strip_wake(cmd.text) or cmd.text
         return StreamingResponse(ndjson(cmd), media_type="application/x-ndjson",
@@ -491,9 +530,127 @@ async def health():
         "tts": tts.describe(),
         "stt": stt.describe(),
         "llm_ready": bool(config.OPENROUTER_API_KEY),
-        "home_assistant": ha.enabled,
+        "home_assistant": ha.enabled and skills.ativa("casa"),
+        "skills": {"ativas": [s.id for s in skills.REGISTRO if s.ativa()],
+                   "conversa": skills.get("conversa").para_caixinha()},
         "ha_entities": len(ha.entities),
         "tools": {name: t.group for name, t in registry.tools.items()},
         "aprender": aprender.ligado(),
         "wakeword": {"versao": aprender.versao_modelo(), "aprendido": aprender.modelo_servido() != aprender.MODELO_BASE},
     }
+
+
+# ---------------------------------------------------------------- menu Skills (como o app da Alexa)
+_HOSTS_LOCAIS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _e_local(netloc: str) -> bool:
+    host = netloc.strip().lower()
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    else:
+        host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    return host in _HOSTS_LOCAIS
+
+
+class GuardaSkills:
+    """O menu Skills mexe em contas e tokens: só responde a quem está neste computador, e
+    recusa pedidos vindos de outros sites (o navegador manda o Origin deles).
+    Middleware ASGI puro, para não atrapalhar o streaming das respostas."""
+
+    def __init__(self, app_) -> None:
+        self.app = app_
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith(("/api/skills", "/skills", "/oauth/")):
+            from urllib.parse import urlsplit
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+            origin = headers.get("origin", "")
+            if not _e_local(headers.get("host", "")) or (origin and not _e_local(urlsplit(origin).netloc)):
+                resp = JSONResponse({"detail": "o menu Skills só abre neste computador (localhost)"}, status_code=403)
+                await resp(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(GuardaSkills)
+
+
+def _base_local(request: Request) -> str:
+    """Endereço de volta do login (OAuth). O Spotify só aceita 127.0.0.1, não "localhost"."""
+    return f"http://127.0.0.1:{request.url.port or 80}"
+
+
+def _skill_ou_404(skill_id: str) -> skills.Skill:
+    s = skills.get(skill_id)
+    if not s:
+        raise HTTPException(404, "skill não existe")
+    return s
+
+
+class SkillUpdate(BaseModel):
+    ativa: bool | None = None
+    ajustes: dict[str, Any] | None = None
+
+
+@app.get("/skills")
+async def skills_page():
+    return FileResponse(config.BASE_DIR / "static" / "skills.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/skills")
+async def skills_lista():
+    return {"skills": [s.para_menu() for s in skills.REGISTRO]}
+
+
+@app.post("/api/skills/{skill_id}")
+async def skills_mudar(skill_id: str, req: SkillUpdate):
+    s = _skill_ou_404(skill_id)
+    if req.ativa is not None:
+        skills.ligar(s.id, req.ativa)
+    if req.ajustes:
+        skills.guardar_ajustes(s, req.ajustes)
+        try:
+            await s.ao_mudar()
+        except Exception as exc:
+            log.exception("skill %s: ao_mudar", s.id)
+            raise HTTPException(400, f"não deu para aplicar: {exc}") from None
+    return s.para_menu()
+
+
+@app.post("/api/skills/{skill_id}/conectar")
+async def skills_conectar(skill_id: str, request: Request):
+    s = _skill_ou_404(skill_id)
+    try:
+        url = await s.conectar(_base_local(request))
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"url": url}
+
+
+@app.post("/api/skills/{skill_id}/desconectar")
+async def skills_desconectar(skill_id: str):
+    s = _skill_ou_404(skill_id)
+    await s.desconectar()
+    return s.para_menu()
+
+
+@app.get("/oauth/{skill_id}/callback")
+async def oauth_volta(skill_id: str, request: Request, code: str = "", state: str = "", error: str = ""):
+    """Volta do login do Spotify/Google: troca o código pelo token e guarda só neste computador."""
+    s = _skill_ou_404(skill_id)
+    if error or not code:
+        msg = f"Login cancelado ({error or 'sem código'})."
+    else:
+        try:
+            await s.callback(code, state, _base_local(request))
+            msg = f"{s.nome}: conta conectada. Pode fechar esta aba."
+        except Exception as exc:
+            log.warning("oauth %s: %s", skill_id, exc)
+            msg = f"Não deu para conectar: {exc}"
+    from html import escape
+    return HTMLResponse(
+        f"<!doctype html><meta charset=utf-8><title>Kora</title>"
+        f"<body style='font-family:system-ui;background:#0d0f14;color:#e8eaf0;padding:2rem'>"
+        f"<p>{escape(msg)}</p><p><a style='color:#7cc4ff' href='/skills'>Voltar para Skills</a></p>"
+        f"<script>try{{window.opener&&window.opener.postMessage('kora-skills','*')}}catch(e){{}}</script>")

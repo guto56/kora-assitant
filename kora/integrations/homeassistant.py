@@ -89,18 +89,54 @@ class Entity:
 
 class HomeAssistant:
     def __init__(self) -> None:
-        self.http = httpx.AsyncClient(
-            base_url=config.HA_URL, timeout=6.0,
-            headers={"Authorization": f"Bearer {config.HA_TOKEN}"},
-            limits=httpx.Limits(keepalive_expiry=120),
-        )
+        self.url = config.HA_URL
+        self.token = config.HA_TOKEN
+        self.http = self._client()
         self.entities: dict[str, Entity] = {}
         self.loaded_at = 0.0
         self._lock = asyncio.Lock()
 
+    def _client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=self.url or "http://127.0.0.1", timeout=6.0,
+            headers={"Authorization": f"Bearer {self.token}"},
+            limits=httpx.Limits(keepalive_expiry=120),
+        )
+
     @property
     def enabled(self) -> bool:
-        return bool(config.HA_URL and config.HA_TOKEN)
+        return bool(self.url and self.token)
+
+    async def configurar(self, url: str, token: str) -> None:
+        """Troca o endereço/token sem reiniciar (menu Skills > Casa)."""
+        url, token = (url or "").strip().rstrip("/"), (token or "").strip()
+        if (url, token) == (self.url, self.token):
+            return
+        old = self.http
+        self.url, self.token = url, token
+        self.http = self._client()
+        self.entities, self.loaded_at = {}, 0.0
+        try:
+            await old.aclose()
+        except Exception:
+            pass
+        register()
+        if self.enabled:
+            await self.refresh(force=True)
+
+    async def testar(self) -> str:
+        """"ok" ou o motivo do erro, em poucas palavras (aparece no cartão da skill)."""
+        if not self.enabled:
+            return "sem endereço ou token"
+        try:
+            resp = await self.http.get("/api/")
+        except httpx.HTTPError as exc:
+            return f"não respondeu ({exc.__class__.__name__})"
+        if resp.status_code == 401:
+            return "token recusado"
+        if resp.status_code >= 400:
+            return f"erro {resp.status_code}"
+        return "ok"
 
     async def refresh(self, force: bool = False) -> None:
         if not self.enabled:
@@ -265,6 +301,7 @@ async def _tool_state(args: dict[str, Any]) -> str:
 
 
 def register() -> None:
+    registry.unregister_group("ha")
     if not ha.enabled:
         log.info("HA disabled (HA_URL/HA_TOKEN empty)")
         return

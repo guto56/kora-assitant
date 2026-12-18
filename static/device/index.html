@@ -9,7 +9,7 @@
     --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e8eaf0; --muted: #8a92a6;
     --led: #3a3f4b; --vol: .8;
     --idle: #2a3550; --armed: #2fd3ff; --capturing: #2fd3ff; --thinking: #7b6cff; --speaking: #39e6b0;
-    --muted-led: #ff4d5e; --error: #ff9b3d;
+    --muted-led: #ff4d5e; --error: #ff9b3d; --ringing: #ffb020;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -67,6 +67,14 @@
   body[data-state="speaking"] .ring { border-color: var(--speaking); box-shadow: 0 0 30px var(--speaking); animation: breathe .7s ease-in-out infinite; }
   body[data-state="muted"] .ring { border-color: var(--muted-led); box-shadow: 0 0 20px var(--muted-led); }
   body[data-state="error"] .ring { border-color: var(--error); }
+  body[data-state="ringing"] .ring { border-color: var(--ringing); box-shadow: 0 0 36px var(--ringing); animation: breathe .5s ease-in-out infinite; }
+  .timers { list-style: none; margin: 0; padding: 0; width: 280px; display: grid; gap: 6px; }
+  .timers li { display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 13.5px; }
+  .timers li b { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .timers li.tocando { border-color: var(--ringing); color: var(--ringing); }
+  .timers li button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 16px; padding: 0 2px; }
+  .topo { display: flex; gap: 14px; align-items: baseline; }
+  .skills-link { font-size: 13px; font-weight: 600; text-decoration: none; background: #1d2433; border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @keyframes breathe { 50% { opacity: .55; } }
 
@@ -102,7 +110,7 @@
 <main>
   <section class="device">
     <div>
-      <h1>Kora · caixinha simulada</h1>
+      <div class="topo"><h1>Kora · caixinha simulada</h1><a class="skills-link" href="/skills">Skills</a></div>
       <p class="sub">O que roda na caixinha está deste lado. Transcrição, IA e voz ficam na nuvem. <a href="/classico">Página antiga</a></p>
     </div>
     <div class="puck">
@@ -116,6 +124,7 @@
       </div>
     </div>
     <div class="status" id="status">Ligando…</div>
+    <ul class="timers" id="timers"></ul>
     <button class="power" id="power">Desligar</button>
     <div class="meters">
       <div class="row"><span>Microfone</span><span>volume <b id="volLabel">8</b></span></div>
@@ -158,8 +167,8 @@
         <label>Bipes
           <select id="soundSel"><option value="on">ligados</option><option value="off">desligados</option></select>
         </label>
-        <label>Continuar ouvindo
-          <select id="followSel"><option value="question">quando ela perguntar</option><option value="always">sempre</option><option value="never">nunca</option></select>
+        <label>Continuar ouvindo (modo conversa)
+          <a href="/skills#conversa">ajuste no menu Skills</a>
         </label>
         <label>Aprender o “Kora” com o uso
           <select id="aprendSel"><option value="chrome">sim, com o Chrome conferindo</option><option value="nuvem">sim, só pela transcrição</option><option value="off">não guardar nada</option></select>
@@ -192,6 +201,7 @@
 <script src="/static/device/wakeword.js"></script>
 <script src="/static/device/vad.js"></script>
 <script src="/static/device/audio.js"></script>
+<script src="/static/device/timers.js"></script>
 <script src="/static/device/firmware.js"></script>
 </body>
 </html>
