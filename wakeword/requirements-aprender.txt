@@ -1,0 +1,4 @@
+# Só para o retreino automático do "Kora" (wakeword/aprender.py). O ./kora.sh instala sozinho.
+numpy>=1.26
+onnxruntime>=1.17
+onnx>=1.15

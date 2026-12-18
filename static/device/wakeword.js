@@ -34,11 +34,26 @@
   };
 
   class WakeModel {
-    /* ort: onnxruntime (web ou node). base: pasta dos modelos (URL no navegador, caminho no Node). */
-    static async create(ort, base, options = {}) {
+    /* ort: onnxruntime (web ou node). base: pasta dos modelos (URL no navegador, caminho no Node).
+       clsUrl (opcional): de onde baixar o kora.onnx, por exemplo o modelo aprendido com o uso
+       (/api/wakeword/kora.onnx). Se falhar, usa o kora.onnx da pasta base. */
+    static async create(ort, base, options = {}, clsUrl = null) {
       const load = (name) => ort.InferenceSession.create(base + name, options);
-      const [mel, emb, cls] = await Promise.all([load("melspectrogram.onnx"), load("embedding_model.onnx"), load("kora.onnx")]);
-      return new WakeModel(ort, mel, emb, cls);
+      const cls = clsUrl ? ort.InferenceSession.create(clsUrl, options).catch(() => load("kora.onnx")) : load("kora.onnx");
+      const [mel, emb, c] = await Promise.all([load("melspectrogram.onnx"), load("embedding_model.onnx"), cls]);
+      const m = new WakeModel(ort, mel, emb, c);
+      m.options = options;
+      return m;
+    }
+
+    /* Troca só o classificador (o kora.onnx) sem perder o que já ouviu: usado quando o
+       retreino de madrugada gera um modelo melhor. Se o novo não carregar, fica com o atual. */
+    async swapClassifier(url) {
+      const s = await this.ort.InferenceSession.create(url, this.options || {});
+      const old = this.sCls;
+      this.sCls = s;
+      // solta o antigo depois: pode haver uma nota sendo calculada com ele agora
+      if (old && old.release) setTimeout(() => { try { Promise.resolve(old.release()).catch(() => {}); } catch {} }, 5000);
     }
     constructor(ort, mel, emb, cls) {
       this.ort = ort;

@@ -19,6 +19,16 @@ REQ_HASH="$(cksum requirements.txt | cut -d' ' -f1)"
 if [ "$(cat .venv/.kora-req 2>/dev/null)" != "$REQ_HASH" ]; then
   .venv/bin/pip install -q -r requirements.txt && echo "$REQ_HASH" > .venv/.kora-req
 fi
+# Para a Kora aprender o "Kora" com o uso (retreino de madrugada). Se falhar, a Kora funciona igual,
+# só não retreina; tenta de novo na próxima vez.
+APR_HASH="$(cksum wakeword/requirements-aprender.txt | cut -d' ' -f1)"
+if [ "$(cat .venv/.kora-aprender 2>/dev/null)" != "$APR_HASH" ]; then
+  if .venv/bin/pip install -q -r wakeword/requirements-aprender.txt; then
+    echo "$APR_HASH" > .venv/.kora-aprender
+  else
+    echo "Aviso: não consegui instalar o que o retreino do “Kora” precisa. A Kora funciona, só não aprende sozinha ainda."
+  fi
+fi
 [ -f .env ] || { cp .env.example .env; echo "Criei o .env: preencha suas chaves nele e rode de novo."; exit 1; }
 
 # ---- Chrome

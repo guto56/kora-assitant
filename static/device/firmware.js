@@ -31,7 +31,8 @@
   /* ---------------------------------------------------------------- config salva */
   const SETTINGS_KEY = "kora.caixinha";
   const settings = Object.assign(
-    { volume: 0.8, stt: "auto", sensitivity: "media", endSilence: "700", wakeSound: "on", followUp: "question", wakeEngine: "modelo" },
+    { volume: 0.8, stt: "auto", sensitivity: "media", endSilence: "700", wakeSound: "on", followUp: "question", wakeEngine: "modelo",
+      aprender: "chrome" },   // aprender o "Kora" com o uso: "chrome" (o Chrome confere), "nuvem" (só a transcrição), "off"
     JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}")
   );
   const save = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -52,6 +53,15 @@
     wake: null,              // modelo da wake word (null = usa o Chrome)
     wakeQueue: [], wakeBusy: false, wakeQuietUntil: 0, lastSpeech: -1e9,
     wakeAudio: null,         // o "Kora" dito sozinho, para mandar junto com o comando
+    wakeMeta: null,          // nota e quadro do disparo desse "Kora" sozinho
+    // aprender com o uso
+    wakeScores: [],          // [{i, s}] notas recentes do modelo (~12 s), para saber se ele chegou perto
+    lastWakeAt: 0,           // quando o modelo acordou pela última vez (Date.now)
+    chromeKoraAt: 0,         // quando o Chrome ouviu "Kora" no começo de uma frase
+    taughtKeys: new Set(),   // frases do Chrome já mandadas como "perdido"
+    speakingEndedAt: 0,
+    wakeVersao: null,        // versão do kora.onnx carregado (muda quando o retreino troca o modelo)
+    aprendizado: null,       // resumo de /api/aprender para os Ajustes
   };
 
   /* ---------------------------------------------------------------- tela */
@@ -196,6 +206,7 @@
       S.health = await r.json();
       S.server = true;
       if (!was) { log("Servidor de volta."); panel(); }
+      updateWakeModel();
     } catch {
       S.server = false;
       if (was) log("Sem conexão com o servidor. Tento de novo a cada 3 segundos.");
@@ -226,10 +237,33 @@
     try {
       if (!window.ort) throw new Error("onnxruntime-web não carregou");
       ort.env.wasm.wasmPaths = ORT_DIST;
-      return await WakeModel.create(ort, "/static/device/models/", { executionProviders: ["wasm"] });
+      const versao = S.health && S.health.wakeword ? S.health.wakeword.versao : String(Date.now());
+      const m = await WakeModel.create(ort, "/static/device/models/", { executionProviders: ["wasm"] },
+                                       "/api/wakeword/kora.onnx?v=" + encodeURIComponent(versao));
+      S.wakeVersao = S.health && S.health.wakeword ? versao : null;
+      return m;
     } catch (e) {
       log("Modelo da wake word indisponível (" + e.message + "): usando o reconhecimento do Chrome.");
       return null;
+    }
+  }
+
+  /* O retreino de madrugada trocou o modelo no servidor: baixa o novo sem desligar a caixinha. */
+  async function updateWakeModel() {
+    const w = S.health && S.health.wakeword;
+    if (!S.wake || !w || !w.versao || w.versao === S.wakeVersao || S.capture || S.turn || S.swapping) return;
+    if (S.wakeVersao === null) { S.wakeVersao = w.versao; return; }   // carregou antes do primeiro /api/health
+    S.swapping = true;
+    try {
+      await S.wake.swapClassifier("/api/wakeword/kora.onnx?v=" + encodeURIComponent(w.versao));
+      S.wakeVersao = w.versao;
+      log(w.aprendido ? "Modelo do “Kora” atualizado: aprendeu com o seu uso." : "Modelo do “Kora” voltou ao original.");
+      loadAprendizado();
+    } catch (e) {
+      log("Não consegui baixar o modelo novo do “Kora” (" + e.message + "). Sigo com o atual.");
+      S.wakeVersao = w.versao;
+    } finally {
+      S.swapping = false;
     }
   }
 
@@ -260,6 +294,8 @@
   function onWakeScore(score, i) {
     const bar = $("wakeBar");
     if (bar) bar.style.width = Math.round(score * 100) + "%";
+    S.wakeScores.push({ i, s: score });
+    if (S.wakeScores.length > 150) S.wakeScores.shift();
     if (S.muted || !S.on) return;
     // enquanto a própria Kora fala, o "Kora" dela não pode acordá-la: exige mais certeza
     const extra = S.speaker && S.speaker.speaking ? 0.2 : 0;
@@ -268,7 +304,8 @@
     if (i - S.lastSpeech > WAKE_NEEDS_SPEECH) return;     // nenhuma voz: foi ruído
     if (S.capture && S.capture.verify) return;            // já está gravando um pedido com "Kora"
     S.wakeQuietUntil = Date.now() + WAKE_COOLDOWN_MS;
-    onWake("m" + i, "", `modelo, ${Math.round(score * 100)}%`);
+    S.lastWakeAt = Date.now();
+    onWake("m" + i, "", `modelo, ${Math.round(score * 100)}%`, { score, i, at: Date.now() });
   }
 
   /* ---------------------------------------------------------------- VAD, quadro a quadro */
@@ -312,9 +349,10 @@
     if (open) {
       // já chamaram a Kora (ou ela perguntou algo): esta fala é o comando
       const wakeAudio = now < S.armedUntil ? S.wakeAudio : null;
-      S.armedUntil = 0; S.followUpUntil = 0; S.wakeAudio = null;
+      const wakeMeta = wakeAudio ? S.wakeMeta : null;
+      S.armedUntil = 0; S.followUpUntil = 0; S.wakeAudio = null; S.wakeMeta = null;
       startCapture(ev.start, "", true);
-      if (wakeAudio) Object.assign(S.capture, { wakeAudio, verify: true });
+      if (wakeAudio) Object.assign(S.capture, { wakeAudio, wakeMeta, verify: true });
     }
     render();
   }
@@ -327,7 +365,7 @@
         // disse só "Kora": espera o comando (como a Alexa com o anel aceso). Guarda o "Kora"
         // para ir junto com o comando: assim a nuvem ainda confere que alguém chamou a Kora.
         S.capture = null;
-        arm(c.verify ? captureFrames(c.from, ev.end) : null);
+        arm(c.verify ? captureFrames(c.from, ev.end) : null, c.verify ? withFrom(c.wakeMeta, c.from) : null);
         return;
       }
       finish(ev);
@@ -340,8 +378,9 @@
     rec: null, running: false, failures: 0, timer: null, session: 0, startedAt: 0,
     start() {
       if (!SRClass || !S.on || S.muted || this.running) return;
-      // com o modelo, o Chrome só serve para o texto do comando quando não há transcrição na nuvem
-      if (S.wake && sttMode() !== "navegador") return;
+      // com o modelo, o Chrome só serve para o texto do comando quando não há transcrição na nuvem,
+      // ou como "professor" do aprendizado (confere os disparos e acha os "Kora" que o modelo perdeu)
+      if (S.wake && sttMode() !== "navegador" && settings.aprender !== "chrome") return;
       clearTimeout(this.timer);
       const r = new SRClass();
       r.lang = "pt-BR"; r.continuous = true; r.interimResults = true;
@@ -388,11 +427,14 @@
       $("live").textContent = text;
       const c = S.capture;
       if (S.wake) {
-        // quem acorda é o modelo; o Chrome só fornece o texto do comando
-        if (c && c.t <= Date.now() + 200 && !looksLikeEcho(text)) {
+        // quem acorda é o modelo; o Chrome só fornece o texto do comando (e ensina, abaixo)
+        const echo = looksLikeEcho(text);
+        if (c && c.t <= Date.now() + 200 && !echo) {
           const w = KoraWake.detect(text, { sensitivity: "alta" });
           c.hint = w.wake ? w.cmd || c.hint : text;
+          c.hintWake = c.hintWake || w.wake;
         }
+        if (settings.aprender === "chrome" && !echo) teach(text, key, res.isFinal);
         continue;
       }
       if (c && c.wakeKey === key) { c.hint = KoraWake.detect(text, { sensitivity: "alta" }).cmd || c.hint; continue; }
@@ -413,7 +455,7 @@
     }
   }
 
-  function onWake(key, cmd, word) {
+  function onWake(key, cmd, word, meta = null) {
     if (S.capture && S.capture.wakeKey === key) return;
     log(`Ouvi “Kora” (${word}).`);
     beep(880, 90);
@@ -423,22 +465,23 @@
     S.armedUntil = 0; S.followUpUntil = 0;
     const recent = S.lastSeg && Date.now() - S.lastSeg.at < 1500;
     if (S.seg.active) {
-      startCapture(S.seg.start, cmd, false, key);       // ainda falando: o VAD termina a captura
+      startCapture(S.seg.start, cmd, false, key, meta); // ainda falando: o VAD termina a captura
     } else if (recent) {
       // o reconhecimento chegou depois do VAD: a fala já terminou
-      if (norm(cmd)) { startCapture(S.lastSeg.start, cmd, false, key); finish(S.lastSeg); }
-      else arm(String(key).startsWith("m") ? captureFrames(S.lastSeg.start, S.lastSeg.end) : null);
+      if (norm(cmd)) { startCapture(S.lastSeg.start, cmd, false, key, meta); finish(S.lastSeg); }
+      else if (String(key).startsWith("m")) arm(captureFrames(S.lastSeg.start, S.lastSeg.end), withFrom(meta, S.lastSeg.start));
+      else arm();
     } else {
       // reconheceu sem o VAD ter visto fala (voz muito baixa): grava os últimos 3 s
-      startCapture(Math.max(0, S.mic.index - Math.round(3000 / FRAME_MS)), cmd, false, key);
+      startCapture(Math.max(0, S.mic.index - Math.round(3000 / FRAME_MS)), cmd, false, key, meta);
       setTimeout(() => { if (S.capture && S.capture.wakeKey === key && !S.seg.active) finish({ start: S.capture.from, end: S.mic.index, ms: 0 }); }, 800);
     }
     render();
   }
 
-  function startCapture(from, hint, noWake, wakeKey = null) {
+  function startCapture(from, hint, noWake, wakeKey = null, wakeMeta = null) {
     // verify: o áudio começa com "Kora" e a nuvem confere isso antes de responder
-    S.capture = { from, hint, noWake, wakeKey, t: Date.now(), verify: !!(wakeKey && String(wakeKey).startsWith("m")) };
+    S.capture = { from, hint, noWake, wakeKey, wakeMeta, t: Date.now(), verify: !!(wakeKey && String(wakeKey).startsWith("m")) };
     S.speaker.duck(true);
     render();
   }
@@ -447,16 +490,22 @@
     return S.mic.ring.filter((f) => f.i >= from && f.i <= to).map((f) => f.data);
   }
 
-  function arm(wakeAudio = null) {
+  function withFrom(meta, from) {
+    return meta ? { ...meta, from } : null;
+  }
+
+  function arm(wakeAudio = null, wakeMeta = null) {
     const until = Date.now() + ARM_MS;
     S.armedUntil = until;
     S.wakeAudio = wakeAudio;
+    S.wakeMeta = wakeMeta;
     S.speaker.duck(true);
     render();
     setTimeout(() => {
       if (S.armedUntil !== until) return;
       S.armedUntil = 0;
       S.wakeAudio = null;
+      S.wakeMeta = null;
       beep(440, 120);                                    // tom baixo: parei de ouvir
       if (!S.turn) S.speaker.duck(false);
       render();
@@ -488,7 +537,9 @@
     S.capture = null;
     const tEnd = performance.now();
     const pad = Math.round(200 / FRAME_MS);
-    let frames = S.mic.ring.filter((f) => f.i >= c.from && f.i <= seg.end + pad).map((f) => f.data);
+    const kept = S.mic.ring.filter((f) => f.i >= c.from && f.i <= seg.end + pad);
+    let frames = kept.map((f) => f.data);
+    const learn = wakeInfo(c, kept);
     if (c.wakeAudio) {
       // "Kora" … (pausa) … "que horas são": junta os dois com 0,25 s de silêncio no meio
       const gap = Array.from({ length: Math.round(250 / FRAME_MS) }, () => new Float32Array(frames[0] ? frames[0].length : 512));
@@ -496,7 +547,9 @@
     }
     render();
 
-    if (localIntent(c.hint)) { S.speaker.duck(false); render(); return; }
+    // "Kora, para" resolve aqui mesmo; num disparo do modelo, só se o Chrome também ouviu o "Kora"
+    // (senão um falso disparo seguido de "para" calaria a Kora sem a nuvem conferir)
+    if ((!c.verify || c.hintWake) && localIntent(c.hint)) { S.speaker.duck(false); render(); return; }
 
     const mode = sttMode();
     if (mode === "navegador") {
@@ -508,7 +561,106 @@
     if (frames.length < 4) { log("Fala curta demais."); S.speaker.duck(false); render(); return; }
     const wav = encodeWav(frames);
     log(`Áudio: ${(frames.length * FRAME_MS / 1000).toFixed(1)} s, ${Math.round(wav.length / 1024)} KB.`);
-    return send({ audio: bytesToB64(wav), hint: c.hint, wake_check: !!c.verify }, "/api/kora/voz", c.hint || "(áudio)", tEnd);
+    return send({ audio: bytesToB64(wav), hint: c.hint, wake_check: !!c.verify, ...learn }, "/api/kora/voz", c.hint || "(áudio)", tEnd);
+  }
+
+  /* ---------------------------------------------------------------- aprender o "Kora" com o uso */
+  // Junto com cada disparo do modelo vai: a nota, em que ponto do áudio ele acordou e se o Chrome
+  // também ouviu "Kora". O servidor guarda o trecho com um rótulo automático (kora/aprender.py).
+  function wakeInfo(c, kept) {
+    if (!c.verify) return {};
+    const m = c.wakeMeta;
+    const out = { aprender: settings.aprender !== "off" };
+    if (!m) return out;
+    out.wake_score = Math.round(m.score * 1000) / 1000;
+    // segundos, no áudio enviado, em que o modelo acordou (o "Kora" sozinho vem na frente, se houver)
+    const first = c.wakeAudio ? m.from : kept.length ? kept[0].i : c.from;
+    if (m.i >= first) out.wake_at = Math.round(((m.i - first + 1) * FRAME_MS) / 10) / 100;
+    if (settings.aprender === "chrome") {
+      out.chrome_kora = S.chromeKoraAt >= m.at - 2500 ? true : null;   // o Chrome não ouvir não prova nada
+    }
+    return out;
+  }
+
+  // O Chrome é o "professor": quando ele ouve "Kora" no começo de uma frase e o modelo não
+  // acordou, manda esse trecho para o servidor como um acerto que o modelo perdeu.
+  const CHROME_KORA = new Set(["kora", "cora", "korra", "corra", "koura", "coura", "korah"]);
+  const CHROME_FILLERS = new Set(["ei", "ey", "hey", "oi", "ok", "okay", "e", "ah", "o", "alo", "ola", "psiu", "opa"]);
+  function teach(text, key, isFinal) {
+    // só conta "Kora" escrito como nome (kora, cora, corra…) logo no começo: "agora", "cara" não
+    const words = norm(text).split(" ").filter(Boolean);
+    const first = words.find((x, n) => n >= 2 || !CHROME_FILLERS.has(x)) || "";
+    if (!CHROME_KORA.has(first)) return;
+    S.chromeKoraAt = Date.now();
+    if (!isFinal || S.taughtKeys.has(key)) return;
+    S.taughtKeys.add(key);
+    if (S.taughtKeys.size > 50) S.taughtKeys = new Set([...S.taughtKeys].slice(-20));
+    const now = Date.now();
+    if (now - S.lastWakeAt < 4000) return;                                 // o modelo acordou: não perdeu
+    if (S.capture || S.turn || S.speaker.speaking || now - S.speakingEndedAt < 1500) return;
+    if (now < S.armedUntil || now < S.followUpUntil) return;
+    const seg = S.seg.active ? null : S.lastSeg;
+    if (!seg || now - seg.at > 3000) return;                               // não sei onde está o áudio
+    const end = Math.min(seg.end, seg.start + Math.round(2500 / FRAME_MS)); // o "Kora" está no começo
+    const kept = S.mic.ring.filter((f) => f.i >= seg.start - Math.round(200 / FRAME_MS) && f.i <= end + 3);
+    if (kept.length * FRAME_MS < 400) return;
+    // se o modelo chegou ao limiar nesse trecho, ele não perdeu: algo segurou o disparo
+    const lv = KoraWakeModel.SENSITIVITY[settings.sensitivity] || KoraWakeModel.SENSITIVITY.media;
+    const notas = S.wakeScores.filter((x) => x.i >= seg.start && x.i <= seg.end + 25).map((x) => x.s);
+    const max = notas.length ? Math.max(...notas) : 0;
+    if (max >= lv.threshold) return;
+    const wav = encodeWav(kept.map((f) => f.data));
+    fetch("/api/aprender/perdido", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ audio: bytesToB64(wav), texto: text, nota: Math.round(max * 1000) / 1000 }),
+    }).then((r) => r.json()).then((j) => {
+      if (j.ok) log(`Aprendizado: o Chrome ouviu “${text}” e o modelo não acordou (maior nota ${Math.round(max * 100)}%). Guardei para o treino.`);
+    }).catch(() => {});
+  }
+
+  async function loadAprendizado() {
+    try {
+      S.aprendizado = await (await fetch("/api/aprender", { cache: "no-store" })).json();
+    } catch { S.aprendizado = null; }
+    renderAprendizado();
+  }
+
+  function renderAprendizado() {
+    const el = $("aprendInfo");
+    if (!el) return;
+    const a = S.aprendizado;
+    if (!a) { el.textContent = "Sem resposta do servidor."; return; }
+    if (!a.ligado) { el.textContent = "Desligado no servidor (KORA_APRENDER=off)."; return; }
+    const r = a.rotulos || {};
+    const u = a.ultimo_treino;
+    el.innerHTML = [
+      `<b>${a.trechos}</b> trechos guardados neste computador (${a.mb} MB, apagados depois de ${a.dias_guardados} dias):
+       ${r.kora || 0} com “Kora”, ${r.provavel || 0} prováveis, ${r.perdido || 0} que o modelo perdeu,
+       ${r.nao || 0} falsos disparos, ${r.duvida || 0} na dúvida.`,
+      `Modelo em uso: <b>${a.modelo === "aprendido" ? "aprendido com o seu uso" : "original"}</b>.
+       ${a.treinando ? "Treinando agora…" : `Treina sozinho a partir das ${a.hora_treino} h, com a caixinha parada.`}`,
+      u ? `Último treino (${String(u.quando || "").replace("T", " ").slice(0, 16)}): ${esc(u.resultado || "")}` : "Ainda não treinou.",
+    ].map((t) => `<p>${t}</p>`).join("");
+  }
+
+  function esc(t) {
+    return String(t).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  }
+
+  async function aprenderAcao(btn, fn) {
+    if (btn.dataset.confirm && btn.dataset.armed !== "1") {
+      btn.dataset.armed = "1";
+      const label = btn.textContent;
+      btn.textContent = btn.dataset.confirm;
+      setTimeout(() => { btn.dataset.armed = ""; btn.textContent = label; }, 4000);
+      return;
+    }
+    btn.dataset.armed = "";
+    btn.disabled = true;
+    try { log(await fn()); } catch (e) { log("Erro: " + e.message); }
+    btn.disabled = false;
+    loadAprendizado();
   }
 
   function interrupt() {
@@ -623,6 +775,7 @@
       showLatency(t);
     }
     if (!on) {
+      S.speakingEndedAt = Date.now();
       const asked = /\?\s*$/.test(S.lastReply);
       if (settings.followUp === "always" || (settings.followUp === "question" && asked)) {
         S.followUpUntil = Date.now() + FOLLOW_UP_MS;
@@ -667,6 +820,7 @@
       S.health = await (await fetch("/api/health")).json();
     } catch { S.health = null; }
     panel();
+    loadAprendizado();
   }
 
   function panel() {
@@ -710,6 +864,20 @@
     bind("endSel", "endSilence", () => S.seg && S.seg.configure({ endSilenceMs: +settings.endSilence }));
     bind("soundSel", "wakeSound");
     bind("followSel", "followUp");
+    bind("aprendSel", "aprender", () => { if (S.on) { Ear.stop(); Ear.start(); } });
+    $("aprendTreinar").onclick = (e) => aprenderAcao(e.target, async () => {
+      const j = await (await fetch("/api/aprender/treinar", { method: "POST" })).json();
+      setTimeout(loadAprendizado, 15000);
+      return j.ok ? "Aprendizado: treino começou. O resultado aparece nos Ajustes em alguns minutos." : "Aprendizado: já está treinando.";
+    });
+    $("aprendApagar").onclick = (e) => aprenderAcao(e.target, async () => {
+      const j = await (await fetch("/api/aprender", { method: "DELETE" })).json();
+      return `Aprendizado: apaguei ${j.apagados} trechos guardados.`;
+    });
+    $("aprendOriginal").onclick = (e) => aprenderAcao(e.target, async () => {
+      const j = await (await fetch("/api/aprender?modelo=true", { method: "DELETE" })).json();
+      return `Aprendizado: apaguei ${j.apagados} trechos e voltei ao modelo original.`;
+    });
   }
 
   /* ---------------------------------------------------------------- início */
@@ -732,6 +900,7 @@
   loadHealth();
   powerOn();                       // liga sozinha ao abrir ou recarregar
   setInterval(watchdog, 3000);
+  setInterval(loadAprendizado, 60000);
   window.addEventListener("online", watchdog);
   navigator.mediaDevices && navigator.mediaDevices.addEventListener &&
     navigator.mediaDevices.addEventListener("devicechange", () => setTimeout(watchdog, 500));

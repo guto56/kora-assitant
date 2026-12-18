@@ -112,5 +112,6 @@ if __name__ == "__main__":
         # chaves vazias de propósito: assim o .env de verdade não é lido por cima
         env.update({"ELEVENLABS_API_KEY": "", "CARTESIA_API_KEY": "", "OPENROUTER_API_KEY": ""})
         env.update({key: "chave-falsa", "KORA_TTS_PROVIDER": "auto", "KORA_STT_PROVIDER": "auto", "HA_URL": ""})
+        env["KORA_APRENDER"] = "off"   # não guardar os áudios do teste como se fossem uso de verdade
         subprocess.run([sys.executable, __file__, provider], env=env, check=True, cwd=ROOT)
     print("todos passaram")

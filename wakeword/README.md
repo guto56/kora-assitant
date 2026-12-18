@@ -93,6 +93,45 @@ para variedade, `en_US-libritts_r-medium`), coloque numa pasta e rode com `--pip
 (precisa de `pip install piper-tts`). Isso não foi testado aqui porque o ambiente de treino não
 tinha acesso a esses downloads.
 
+## Aprender com o uso (sozinho)
+
+Você não precisa gravar nada: a caixinha aprende com o dia a dia.
+
+1. **Cada disparo vira exemplo.** Quando o modelo acorda, o áudio já vai para a nuvem e é transcrito.
+   O servidor guarda o trecho com um rótulo automático (`kora/aprender.py`):
+   - `kora`: a transcrição começa com "Kora" (ou "Cora", "Corra"…), ou o Chrome também ouviu "Kora";
+   - `provavel`: começa com "Agora?", "Cara,"… com pausa e o modelo deu 80% ou mais (a nuvem costuma
+     escrever o "Kora" assim). Entra no treino com meio peso e nunca no teste;
+   - `nao`: nada parecido com "Kora" nas primeiras palavras (falso disparo);
+   - `duvida`: o resto ("agora não", transcrição vazia, "Kora" no meio da frase). **Dúvida nunca vira
+     exemplo de "não é Kora"**: só a fala depois do disparo é usada como fala comum.
+2. **O Chrome é o professor.** Com "Chrome conferindo" ligado, o reconhecimento do Chrome fica ouvindo junto.
+   Quando ele ouve "Kora" no começo de uma frase e o modelo não acordou (e a Kora não estava falando),
+   a caixinha manda esse trecho como `perdido`: um acerto que o modelo deixou passar.
+3. **Retreino de madrugada, no próprio Mac.** O servidor que o `./kora.sh` sobe roda
+   `python wakeword/aprender.py treinar` uma vez por dia, a partir das 3 h (`KORA_APRENDER_HORA`), com a
+   caixinha parada há 10 minutos e com trechos novos. Se o Mac estava dormindo, roda na primeira vez que
+   estiver ligado e parado depois disso. Leva menos de um minuto e roda com prioridade baixa.
+   - 1 em cada 4 trechos (sempre os mesmos) fica separado para o teste e nunca é treinado.
+   - Parte do modelo em uso e ajusta só a última parte (o `kora.onnx`), presa perto do modelo atual,
+     com 3 versões de cada trecho (normal, baixo com ruído, alto com chiado).
+   - Compara o atual e o novo nos trechos de teste e nas falas de `tests/fixtures/`. **Só troca se o novo
+     acertar pelo menos o mesmo, disparar no máximo o mesmo e for melhor em alguma coisa.** Com poucos
+     trechos (menos de 3 acertos no treino ou 2 de cada no teste), não troca e espera juntar mais.
+   - Se você já treinou do zero neste Mac (`kora_ww.py`), ele mistura um pouco daqueles exemplos e confere
+     os falsos disparos por hora na fala sintética também.
+4. **A caixinha baixa sozinha.** O modelo novo fica em `wakeword/dados/modelo/kora.onnx` e é servido em
+   `/api/wakeword/kora.onnx`. A página confere a versão a cada 3 segundos e troca o modelo sem desligar
+   (aparece no Registro: "Modelo do “Kora” atualizado").
+
+O que precisa: `numpy`, `onnxruntime` e `onnx` (`wakeword/requirements-aprender.txt`); o `./kora.sh` instala.
+O resultado de cada treino aparece em **Ajustes → Aprendizado** e em `wakeword/dados/modelo/treino.log`.
+"Treinar agora" roda na hora; "Voltar ao modelo original" desfaz o aprendido. Se você treinar do zero de novo
+(`kora_ww.py`), o aprendido antigo deixa de valer e o próximo retreino parte do modelo novo.
+
+Privacidade: tudo isso fica em `wakeword/dados/` (fora do git), os trechos são apagados depois de 30 dias e dá
+para apagar tudo pelos Ajustes. Detalhes no [README principal](../README.md#a-caixinha-guarda-trechos-de-áudio-para-aprender-o-kora).
+
 ## Ajustar no uso
 
 No painel da caixinha: **Sensibilidade** (baixa, média, alta) muda o limiar. Enquanto a própria Kora fala,

@@ -89,6 +89,13 @@
   pre { margin: 0; max-height: 220px; overflow: auto; font-size: 12px; color: #b5bccb; white-space: pre-wrap; }
   .row { display: flex; justify-content: space-between; align-items: center; }
   .link { background: none; border: 0; color: #7fb4ff; cursor: pointer; font-size: 12.5px; padding: 0; }
+  .aprender { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 13px; }
+  .aprender h3 { margin: 0 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
+  .aprender p { margin: 0 0 6px; }
+  .aprender .nota { color: var(--muted); font-size: 12px; }
+  .aprend-botoes { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  .aprend-botoes button { background: #10131a; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; cursor: pointer; }
+  .aprend-botoes button[data-armed="1"] { border-color: #e06c6c; color: #ffb3b3; }
 </style>
 </head>
 <body data-state="off">
@@ -154,6 +161,20 @@
         <label>Continuar ouvindo
           <select id="followSel"><option value="question">quando ela perguntar</option><option value="always">sempre</option><option value="never">nunca</option></select>
         </label>
+        <label>Aprender o “Kora” com o uso
+          <select id="aprendSel"><option value="chrome">sim, com o Chrome conferindo</option><option value="nuvem">sim, só pela transcrição</option><option value="off">não guardar nada</option></select>
+        </label>
+      </div>
+      <div class="aprender">
+        <h3>Aprendizado</h3>
+        <div id="aprendInfo">Carregando…</div>
+        <div class="aprend-botoes">
+          <button id="aprendTreinar">Treinar agora</button>
+          <button id="aprendApagar" data-confirm="Toque de novo para apagar">Apagar áudios guardados</button>
+          <button id="aprendOriginal" data-confirm="Toque de novo para voltar">Voltar ao modelo original</button>
+        </div>
+        <p class="nota">Os trechos ficam só neste computador. Com “Chrome conferindo”, o reconhecimento do Chrome
+          (do Google) também ouve, como no modo antigo. Detalhes no README.</p>
       </div>
     </div>
 

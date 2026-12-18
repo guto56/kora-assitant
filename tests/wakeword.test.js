@@ -58,6 +58,15 @@ function readWav(file) {
       for (let i = 0; i < n; i++) maxDiff = Math.max(maxDiff, Math.abs(js[i] - r.notas[i]));
       check(n >= r.notas.length - 1 && maxDiff < 1e-3, `${file}: mesmas notas do Python`, `(${n} notas, maior diferença ${maxDiff.toExponential(2)}, maior nota ${Math.max(...js).toFixed(3)})`);
     }
+    // modelo aprendido com o uso: se o endereço falhar, usa o kora.onnx da pasta; a troca a quente funciona
+    const fb = await W.WakeModel.create(ort, models, {}, models + "nao-existe.onnx");
+    check(!!fb.sCls, "endereço do modelo aprendido falhou: usa o kora.onnx original");
+    const before = wm.sCls;
+    await wm.swapClassifier(models + "kora.onnx");
+    check(wm.sCls && wm.sCls !== before, "troca o kora.onnx sem recriar o resto");
+    let swapErr = null;
+    try { await wm.swapClassifier(models + "nao-existe.onnx"); } catch (e) { swapErr = e; }
+    check(swapErr && wm.sCls, "modelo novo que não carrega: continua com o atual");
   }
   console.log(fail ? `${fail} falharam` : "todos passaram");
   process.exit(fail ? 1 : 0);

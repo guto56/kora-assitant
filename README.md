@@ -38,6 +38,21 @@ os dois sozinho, e a página reconecta o microfone e o servidor a cada 3 segundo
 Para desligar: Ctrl+C no terminal.
 Para gravar a sua voz e a da família (melhora o modelo da wake word): http://localhost:8000/gravar.
 
+## A caixinha guarda trechos de áudio (para aprender o "Kora")
+
+Para o "Kora" ficar melhor com o uso, sem você precisar gravar nada, a caixinha guarda **neste computador**
+os trechos em que o modelo da wake word acordou (o "Kora" e o pedido logo depois) e os "Kora" que ele deixou
+passar. De madrugada o servidor usa esses trechos para ajustar o modelo e só troca se o novo for melhor.
+Como funciona: [wakeword/README.md](wakeword/README.md#aprender-com-o-uso-sozinho).
+
+- Ficam em `wakeword/dados/uso/`, fora do git, e nunca saem do computador (o retreino roda aqui também).
+- São apagados sozinhos depois de 30 dias (`KORA_APRENDER_DIAS` no `.env`).
+- Para apagar tudo na hora: **Ajustes → Apagar áudios guardados** na caixinha, ou `curl -X DELETE localhost:8000/api/aprender`.
+- Para não guardar nada: **Ajustes → Aprender o “Kora” com o uso → não guardar nada**, ou `KORA_APRENDER=off` no `.env`.
+- Com a opção "Chrome conferindo" (o padrão), o reconhecimento de voz do Chrome também fica ouvindo para
+  conferir os disparos. Ele manda o áudio para o Google, como já fazia no modo antigo "reconhecimento do Chrome".
+  A opção "só pela transcrição" não usa o Chrome.
+
 ## Tamanho das respostas
 
 Curta por padrão, como a Alexa: a resposta primeiro, em 1 ou 2 frases (`KORA_MAX_TOKENS`).
@@ -75,6 +90,10 @@ Com as duas chaves de voz, `KORA_TTS_PROVIDER=elevenlabs` ou `cartesia` escolhe 
 - `POST /api/kora/voz` áudio WAV 16 kHz em base64 → transcreve e responde do mesmo jeito
 - `GET /api/health` mostra o que está configurado
 - `GET /gravar` e `POST /api/gravar` gravações para treinar a wake word (ficam em `wakeword/dados/gravacoes/`, fora do git)
+- `GET /api/aprender` quantos trechos a caixinha guardou e o que o último retreino decidiu
+- `DELETE /api/aprender` apaga os trechos guardados (`?modelo=true` também volta ao modelo original)
+- `POST /api/aprender/perdido` um "Kora" que o Chrome ouviu e o modelo perdeu; `POST /api/aprender/treinar` treina agora
+- `GET /api/wakeword/kora.onnx` o modelo do "Kora" que a caixinha usa (o aprendido, se já houver)
 
 ## Testes
 
@@ -86,6 +105,8 @@ python tests/test_wake_check.py
 python tests/test_resposta.py
 python tests/test_sem_inventar.py
 python tests/test_nuvem_mock.py
+python tests/test_aprender.py   # rótulo automático, guardar/apagar, agenda e decisão de troca
+python tests/test_retreino.py   # retreino de verdade com trechos de teste (precisa de wakeword/requirements-aprender.txt)
 ```
 
 ## Protocolo caixinha ↔ nuvem
@@ -100,6 +121,8 @@ Pedido (`POST /api/kora/voz`, JSON):
 
 `wake_check: true` quando o modelo da wake word acordou a caixinha: o áudio começa com o "Kora" e a nuvem
 confere. Se a transcrição não começar com "Kora", vem `{"t":"nowake","d":"<o que ouviu>"}` e um `done` sem resposta.
+Junto, para o aprendizado (opcionais): `wake_score` (a nota do modelo), `wake_at` (segundos, no áudio, em que
+ele acordou), `chrome_kora` (o Chrome também ouviu "Kora") e `aprender: false` para não guardar o trecho.
 
 Resposta: uma linha JSON por evento (NDJSON), na ordem em que acontecem:
 

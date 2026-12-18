@@ -32,7 +32,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from kora import config, llm, router, stt, tts
+from kora import aprender, config, llm, router, stt, tts
 from kora.integrations import homeassistant, mcp_bridge, webhooks
 from kora.integrations.homeassistant import ha
 from kora.registry import registry
@@ -56,6 +56,8 @@ async def lifespan(_app: FastAPI):
              config.OPENROUTER_FALLBACKS, config.OPENROUTER_REASONING, sorted(registry.tools))
     log.info("voz=%s transcrição=%s", tts.describe(), stt.describe())
     warmers = [asyncio.create_task(c) for c in (llm.warm(), ha.refresh(force=True), tts.prewarm())]
+    # Aprender o "Kora" com o uso: limpa trechos velhos e retreina de madrugada (kora/aprender.py)
+    warmers.append(asyncio.create_task(aprender.agendador()))
     yield
     for w in warmers:
         w.cancel()
@@ -84,6 +86,11 @@ class VoiceRequest(BaseModel):
     # True quando quem acordou foi o modelo de wake word: a transcrição precisa
     # começar com "Kora", senão foi falso disparo e a caixinha fica quieta.
     wake_check: bool = False
+    # Para a caixinha aprender o "Kora" com o uso (só valem com wake_check):
+    wake_score: float | None = Field(None, ge=0, le=1)   # nota do modelo quando acordou
+    wake_at: float | None = Field(None, ge=0, le=60)     # segundos, no áudio, em que o modelo acordou
+    chrome_kora: bool | None = None                      # o Chrome (professor) ouviu "Kora"? None = não ouviu
+    aprender: bool = True                                # False = não guardar este trecho
 
 
 # ---------------------------------------------------------------- TTS pump
@@ -240,7 +247,7 @@ async def hear(wav: bytes, hint: str, emit, timings: dict[str, float]) -> str:
 
 
 async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint: str = "",
-                      wake_check: bool = False) -> None:
+                      wake_check: bool = False, guardar=None) -> None:
     t0 = time.perf_counter()
     timings: dict[str, float] = {}
     sentences: asyncio.Queue | None = asyncio.Queue() if req.tts == "server" else None
@@ -261,6 +268,8 @@ async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint:
     try:
         if wav is not None:
             heard = await hear(wav, hint, emit, timings)
+            if guardar:  # aprender o "Kora": guarda o trecho com o rótulo automático, sem atrasar a resposta
+                asyncio.get_running_loop().run_in_executor(None, guardar, heard)
             if wake_check and not wake_at_start(heard, after_trigger=True):
                 raise _NoWake(heard)
             # "Kora, acende a luz" -> "acende a luz"; só "Kora" -> pede de novo
@@ -310,9 +319,9 @@ class _NoWake(Exception):
 
 
 async def ndjson(req: CommandRequest, wav: bytes | None = None, hint: str = "",
-                 wake_check: bool = False) -> AsyncIterator[str]:
+                 wake_check: bool = False, guardar=None) -> AsyncIterator[str]:
     out: asyncio.Queue = asyncio.Queue()
-    task = asyncio.create_task(orchestrate(req, out.put_nowait, wav, hint, wake_check))
+    task = asyncio.create_task(orchestrate(req, out.put_nowait, wav, hint, wake_check, guardar))
     task.add_done_callback(lambda _t: out.put_nowait(None))
     try:
         while (ev := await out.get()) is not None:
@@ -356,6 +365,7 @@ async def kora_voice(req: VoiceRequest):
         stt.check_wav(wav)
     except (ValueError, stt.STTError) as exc:
         raise HTTPException(400, f"áudio inválido: {exc}") from None
+    aprender.atividade()
     use_stt = stt.PROVIDER != "navegador"
     if not use_stt and not req.hint.strip():
         raise HTTPException(400, "sem transcrição no servidor e sem texto do navegador")
@@ -364,8 +374,63 @@ async def kora_voice(req: VoiceRequest):
         cmd.text = strip_wake(cmd.text) or cmd.text
         return StreamingResponse(ndjson(cmd), media_type="application/x-ndjson",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
-    return StreamingResponse(ndjson(cmd, wav, req.hint, req.wake_check), media_type="application/x-ndjson",
+    guardar = None
+    if req.wake_check and req.aprender and aprender.ligado():
+        def guardar(heard: str) -> None:
+            aprender.registrar_disparo(wav, heard, req.wake_score, req.wake_at, req.chrome_kora)
+    return StreamingResponse(ndjson(cmd, wav, req.hint, req.wake_check, guardar), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+# ---------------------------------------------------------------- aprender o "Kora" com o uso
+class PerdidoRequest(BaseModel):
+    audio: str = Field(min_length=100, max_length=200_000)  # WAV 16 kHz mono, até ~6 s
+    texto: str = Field(max_length=500)                       # o que o Chrome ouviu ("Kora, que horas são")
+    nota: float | None = Field(None, ge=0, le=1)             # a maior nota do modelo nesse trecho
+
+
+@app.get("/api/aprender")
+async def aprender_resumo():
+    """Quantos trechos a caixinha guardou, de que tipo, e o que o último retreino decidiu."""
+    return aprender.resumo()
+
+
+@app.delete("/api/aprender")
+async def aprender_apagar(modelo: bool = False):
+    """Apaga todos os trechos guardados. Com ?modelo=true, também esquece o modelo aprendido
+    e volta ao original."""
+    apagados = await asyncio.to_thread(aprender.apagar_tudo)
+    voltou = aprender.voltar_ao_original() if modelo else False
+    return {"ok": True, "apagados": apagados, "voltou_ao_original": voltou}
+
+
+@app.post("/api/aprender/perdido")
+async def aprender_perdido(req: PerdidoRequest):
+    """O Chrome ouviu "Kora" e o modelo não acordou: guarda como acerto perdido."""
+    if not aprender.ligado():
+        return {"ok": False, "motivo": "aprendizado desligado (KORA_APRENDER=off)"}
+    try:
+        wav = base64.b64decode(req.audio, validate=True)
+        seconds = stt.check_wav(wav)
+    except (ValueError, stt.STTError) as exc:
+        raise HTTPException(400, f"áudio inválido: {exc}") from None
+    if not 0.3 <= seconds <= 6:
+        raise HTTPException(400, "trecho curto ou longo demais")
+    meta = await asyncio.to_thread(aprender.registrar_perdido, wav, req.texto, req.nota)
+    return {"ok": meta is not None, "id": meta and meta["id"]}
+
+
+@app.post("/api/aprender/treinar")
+async def aprender_treinar():
+    """Treina agora (o normal é sozinho, de madrugada). Volta logo; o resultado aparece no resumo."""
+    return {"ok": aprender.disparar_treino("pedido na caixinha")}
+
+
+@app.get("/api/wakeword/kora.onnx")
+async def wakeword_modelo():
+    """O modelo do "Kora" que a caixinha deve usar: o aprendido com o uso, se já houver, senão o original."""
+    return FileResponse(aprender.modelo_servido(), media_type="application/octet-stream",
+                        headers={"Cache-Control": "no-cache", "X-Kora-Modelo": aprender.versao_modelo()})
 
 
 # ---------------------------------------------------------------- gravações para o treino da wake word
@@ -429,4 +494,6 @@ async def health():
         "home_assistant": ha.enabled,
         "ha_entities": len(ha.entities),
         "tools": {name: t.group for name, t in registry.tools.items()},
+        "aprender": aprender.ligado(),
+        "wakeword": {"versao": aprender.versao_modelo(), "aprendido": aprender.modelo_servido() != aprender.MODELO_BASE},
     }

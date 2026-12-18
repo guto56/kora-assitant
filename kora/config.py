@@ -91,3 +91,13 @@ WEBHOOK_N8N_URL = _env("WEBHOOK_N8N_URL")
 TOOLS_FILE = BASE_DIR / _env("KORA_TOOLS_FILE", "tools.json")
 MCP_FILE = BASE_DIR / _env("KORA_MCP_FILE", "mcp_servers.json")
 MAX_TOOLS_PER_CALL = int(_env("KORA_MAX_TOOLS", "6"))
+
+# Aprender com o uso (kora/aprender.py): guarda os disparos reais da wake word e retreina sozinha.
+APRENDER = _env("KORA_APRENDER", "on").lower() not in ("off", "0", "false", "nao", "não")
+APRENDER_DIAS = int(_env("KORA_APRENDER_DIAS", "30"))  # depois disso os trechos são apagados
+APRENDER_HORA = int(_env("KORA_APRENDER_HORA", "3"))   # retreino a partir desta hora (fuso KORA_TZ)
+
+
+def tz():
+    from zoneinfo import ZoneInfo
+    return ZoneInfo(KORA_TZ)
