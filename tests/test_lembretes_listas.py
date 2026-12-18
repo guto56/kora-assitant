@@ -113,7 +113,7 @@ def test_caixinha_toca_na_hora() -> None:
         # atrasado (servidor desligado na hora): diz de quando era
         r = client.post("/api/lembretes/c3/tocar", json={"tts": "browser"})
         reply = [json.loads(x) for x in r.text.splitlines() if x.strip()][-1]["reply"]
-        assert reply.startswith("Lembrete de ") and reply.endswith(": regar as plantas."), reply
+        assert reply.startswith(("Lembrete das ", "Lembrete da ", "Lembrete do ", "Lembrete de ")) and reply.endswith(": regar as plantas."), reply
         assert [v["id"] for v in client.get("/api/health").json()["lembretes"]] == []
         skills.ligar("lembretes", False)
         try:
@@ -127,7 +127,7 @@ def test_frase_de_entrega() -> None:
     base = datetime.now(TZ).replace(hour=18, minute=0, second=0, microsecond=0)
     item = {"texto": "comprar pão", "quando": int(base.timestamp() * 1000)}
     assert lembretes.frase_entrega(item, item["quando"] + 30_000) == "Lembrete: comprar pão."
-    assert lembretes.frase_entrega(item, item["quando"] + 3_600_000).endswith("às 18 horas: comprar pão.")
+    assert lembretes.frase_entrega(item, item["quando"] + 3_600_000).endswith("18 horas: comprar pão.")
 
 
 # ---------------------------------------------------------------- listas

@@ -242,9 +242,9 @@ def test_hora_em_outras_cidades() -> None:
               "que horas são agora em Nova York"]:
         r = rota(t)
         assert r.kind == "local" and r.reply and "hora" in r.reply, (t, r)
-    assert rota("que horas são no Japão").reply.startswith("No Japão são ")
+    assert rota("que horas são no Japão").reply.startswith(("No Japão são ", "No Japão é "))  # "é 1:05", "é meio-dia"
     assert geo["chamadas"] == 0, "as cidades da tabela não usam a internet"
-    assert rota("que horas são em Ulan Bator").reply.startswith("Em Ulan Bator são ")
+    assert rota("que horas são em Ulan Bator").reply.startswith(("Em Ulan Bator são ", "Em Ulan Bator é "))  # "é meia-noite"
 
 
 def test_hora_cidade_desconhecida_ou_sem_internet() -> None:

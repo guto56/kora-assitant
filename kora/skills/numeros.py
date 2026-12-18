@@ -131,32 +131,74 @@ _HORA_RE = re.compile(
     r"(?:\s+(da manha|da tarde|da noite|da madrugada))?\b")
 _HORA_SOLTA_RE = re.compile(
     r"\b(\d{1,2})\s*(?:h|horas)(?:\s+(?:e\s+)?(meia|\d{2}))?(?:\s+(da manha|da tarde|da noite|da madrugada))?\b")
-_MEIO_RE = re.compile(r"\b(?:ao |a |o )?(meio dia|meia noite)\b")
+_MEIO_RE = re.compile(r"\b(?:ao |a |o )?(meio dia|meia noite)(?: e (meia|\d{1,2})(?: minutos?)?)?\b")
+# "15 pras 8", "às dez para as oito", "vinte pro meio dia" e "às 8 menos 15": minutos antes da hora
+_ANTES_RE = re.compile(
+    r"\b(?:(?:as|a) )?(\d{1,2})(?: minutos?)? (?:pras|pra|para as|para a|para|pro|pros|para o) (?:as |a )?"
+    r"(\d{1,2}|meio dia|meia noite)(?: (?:h|horas?))?(?: (da manha|da tarde|da noite|da madrugada))?\b")
+_MENOS_RE = re.compile(
+    r"\b(?:(?:as|a) )?(\d{1,2})(?: (?:h|horas?))? menos (\d{1,2})(?: minutos?)?"
+    r"(?: (da manha|da tarde|da noite|da madrugada))?\b")
 
 
-def _hora_do_texto(s: str) -> tuple[int, int, tuple[int, int]] | None:
-    m = _MEIO_RE.search(s)
-    if m:
-        return (12 if m.group(1) == "meio dia" else 0), 0, m.span()
-    m = _HORA_RE.search(s) or _HORA_SOLTA_RE.search(s)
-    if not m:
-        return None
-    h = int(m.group(1))
-    mins = m.group(2)
-    periodo = m.group(3)
-    mi = 30 if mins == "meia" else int(mins) if mins else 0
+def _com_periodo(h: int, periodo: str | None) -> int:
     if periodo in ("da tarde", "da noite") and h < 12:
         h += 12
     if periodo in ("da manha", "da madrugada") and h == 12:
         h = 0
-    if h > 23 or mi > 59:
-        return None
-    return h, mi, m.span()
+    if periodo == "da noite" and h == 12:   # "meia-noite" dita como "12 da noite"
+        h = 0
+    return h
 
 
-def horario(t: str, agora: datetime) -> tuple[datetime, list[tuple[int, int]]] | None:
+def _candidatos(s: str):
+    """Cada jeito de dizer a hora que aparece no texto: (início, -tamanho, resultado)."""
+    m = _ANTES_RE.search(s)
+    if m and 1 <= int(m.group(1)) <= 30:
+        alvo = m.group(2)
+        h = 12 if alvo == "meio dia" else 0 if alvo == "meia noite" else int(alvo)
+        explicito = alvo in ("meio dia", "meia noite") or bool(m.group(3)) or h == 0 or h > 12
+        h = _com_periodo(h, m.group(3))
+        if h <= 24:
+            total = (h % 24) * 60 - int(m.group(1))
+            yield m.start(), -len(m.group()), ((total // 60) % 24, total % 60, m.span(), explicito)
+    m = _MENOS_RE.search(s)
+    if m and 1 <= int(m.group(2)) <= 30 and int(m.group(1)) <= 24:
+        h = _com_periodo(int(m.group(1)), m.group(3))
+        total = (h % 24) * 60 - int(m.group(2))
+        yield m.start(), -len(m.group()), ((total // 60) % 24, total % 60, m.span(),
+                                          bool(m.group(3)) or h == 0 or h > 12)
+    m = _MEIO_RE.search(s)
+    if m:
+        mins = m.group(2)
+        mi = 30 if mins == "meia" else int(mins) if mins else 0
+        if mi <= 59:
+            yield m.start(), -len(m.group()), ((12 if m.group(1) == "meio dia" else 0), mi, m.span(), True)
+    m = _HORA_RE.search(s) or _HORA_SOLTA_RE.search(s)
+    if m:
+        h = int(m.group(1))
+        mins = m.group(2)
+        periodo = m.group(3)
+        mi = 30 if mins == "meia" else int(mins) if mins else 0
+        explicito = bool(periodo) or h == 0 or h > 12
+        h = _com_periodo(h, periodo)
+        if h <= 23 and mi <= 59:
+            yield m.start(), -len(m.group()), (h, mi, m.span(), explicito)
+
+
+def _hora_do_texto(s: str) -> tuple[int, int, tuple[int, int], bool] | None:
+    """(hora, minuto, onde está no texto, se a pessoa deixou claro manhã/tarde). Vale o primeiro
+    horário do texto ("às 9 de levar 2 pra 3" é 9 horas, não 2 pras 3)."""
+    achados = sorted(_candidatos(s), key=lambda c: (c[0], c[1]))
+    return achados[0][2] if achados else None
+
+
+def horario(t: str, agora: datetime, noite_se_passou: bool = False) -> tuple[datetime, list[tuple[int, int]]] | None:
     """Quando, no futuro, a pessoa quer algo: 'daqui a 20 minutos', 'às 18h', 'amanhã às 7 e meia',
-    'sábado às 10'. Devolve a hora (com o fuso de 'agora') e onde isso estava no texto preparado."""
+    'sábado às 10'. Devolve a hora (com o fuso de 'agora') e onde isso estava no texto preparado.
+
+    Como a gente fala em 12 horas, "hoje às 8" depois das 8 da manhã é 8 da noite. Com
+    noite_se_passou (lembretes), "às 8" sem dia também: vira 20 h de hoje se as 8 já passaram."""
     s = _prepara(t)
     rel = _REL_RE.search(s)
     if rel:
@@ -168,13 +210,15 @@ def horario(t: str, agora: datetime) -> tuple[datetime, list[tuple[int, int]]] |
     hh = _hora_do_texto(s)
     if not hh:
         return None
-    h, mi, span = hh
+    h, mi, span, explicito = hh
     spans = [span]
     dia = None
+    hoje = False
     for palavra, delta in (("depois de amanha", 2), ("amanha", 1), ("hoje", 0)):
         m = re.search(rf"\b{palavra}\b", s)
         if m:
             dia = agora.date() + timedelta(days=delta)
+            hoje = delta == 0
             spans.append(m.span())
             break
     if dia is None:
@@ -187,6 +231,10 @@ def horario(t: str, agora: datetime) -> tuple[datetime, list[tuple[int, int]]] |
             if delta == 0 and (h, mi) <= (agora.hour, agora.minute):
                 dia += timedelta(days=7)
     quando = agora.replace(hour=h, minute=mi, second=0, microsecond=0)
+    if (hoje or (dia is None and noite_se_passou)) and not explicito and 1 <= h <= 11 and quando <= agora:
+        noite = quando + timedelta(hours=12)
+        if noite > agora:
+            return noite, spans
     if dia is not None:
         quando = quando.replace(year=dia.year, month=dia.month, day=dia.day)
     elif quando <= agora:
@@ -199,12 +247,14 @@ def texto_preparado(t: str) -> str:
 
 
 def falar_quando(quando: datetime, agora: datetime) -> str:
-    """'hoje às 18 horas', 'amanhã às 7:30', 'sábado às 10 horas'."""
+    """'hoje às 18 horas', 'amanhã às 7:30', 'sábado às 10 horas', 'amanhã à meia-noite e 10'."""
     if quando.minute == 0 and quando.hour in (0, 12):
         prefixo, hora = ("à", "meia-noite") if quando.hour == 0 else ("ao", "meio-dia")
+    elif quando.hour == 0:
+        prefixo, hora = "à", f"meia-noite e {quando.minute}"
     else:
         hora = f"{quando.hour} horas" if quando.minute == 0 else f"{quando.hour}:{quando.minute:02d}"
-        prefixo = "à" if quando.hour in (0, 1) else "às"
+        prefixo = "à" if quando.hour == 1 else "às"
         if quando.hour == 1 and quando.minute == 0:
             hora = "1 hora"
     dias = (quando.date() - agora.date()).days
@@ -212,7 +262,9 @@ def falar_quando(quando: datetime, agora: datetime) -> str:
         dia = "hoje"
     elif dias == 1:
         dia = "amanhã"
-    elif dias < 7:
+    elif dias == -1:
+        dia = "ontem"
+    elif 0 < dias < 7:
         dia = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"][quando.weekday()]
     else:
         dia = f"dia {quando.day}/{quando.month:02d}"
