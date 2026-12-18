@@ -54,5 +54,39 @@ check(Timers.label({ nome: "arroz" }) === "Timer do arroz" && Timers.label({ ala
 store.setItem(KEY, "lixo{");
 check(new Timers({ storage: store, now }).items.length === 0, "dado estragado não quebra");
 
+// alarme que repete (0 = segunda … 6 = domingo): ao parar, vai para o próximo dia marcado
+{
+  const st = new Mem();
+  // sexta, 18/12/2026, 07:00 no horário daqui da máquina
+  const sexta7 = new Date(2026, 11, 18, 7, 0, 0).getTime();
+  let tt = sexta7 - 60_000;
+  const R = new Timers({ storage: st, now: () => tt });
+  R.add({ id: "u", alarme: true, nome: "dias úteis", fim: sexta7, repetir: [0, 1, 2, 3, 4, 4, 9, "x"] });
+  check(R.items[0].repetir.join() === "0,1,2,3,4", "dias da repetição limpos", R.items[0].repetir.join());
+  tt = sexta7 + 5000;
+  check(R.tick().length === 1 && R.ringing().length === 1, "alarme dos dias úteis toca na sexta");
+  R.stopRinging();
+  const prox = new Date(R.items[0].fim);
+  check(R.items.length === 1 && prox.getDay() === 1 && prox.getDate() === 21 && prox.getHours() === 7 && prox.getMinutes() === 0,
+        "parou: vai para segunda às 7, sem sair da lista", prox.toString());
+  check(R.tick().length === 0 && R.ringing().length === 0, "não toca de novo na hora");
+  // tocou sem ninguém parar: desiste e também passa para o próximo dia
+  tt = R.items[0].fim + RING_MAX_MS + 1000;
+  R.tick();
+  check(new Date(R.items[0].fim).getDate() === 22, "desistiu de tocar: vai para terça", new Date(R.items[0].fim).toString());
+  // página fechada por dias: não toca do nada, mas continua marcado
+  tt = new Date(2026, 11, 26, 12, 0, 0).getTime();   // sábado
+  const R2 = new Timers({ storage: st, now: () => tt });
+  const p2 = new Date(R2.items[0].fim);
+  check(R2.items.length === 1 && R2.missed.length === 1 && p2.getDay() === 1 && p2.getDate() === 28,
+        "página fechada por dias: continua marcado para a próxima segunda", p2.toString());
+  // fim de semana
+  R2.add({ id: "f", alarme: true, nome: "fim de semana", fim: new Date(2026, 11, 27, 9, 0).getTime(), repetir: [5, 6] });
+  tt = new Date(2026, 11, 27, 9, 0, 10).getTime();
+  R2.tick(); R2.stopRinging();
+  check(new Date(R2.items.find((i) => i.id === "f").fim).getDate() === 2, "domingo -> sábado seguinte (2/1)");
+  check(R2.cancel(["u", "f"]) === 2 && R2.items.length === 0, "cancelar tira o alarme que repete");
+}
+
 console.log(fail ? `${fail} falha(s)` : "todos passaram");
 process.exit(fail ? 1 : 0);

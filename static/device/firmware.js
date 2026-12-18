@@ -192,7 +192,7 @@
   /** O que a nuvem precisa saber do aparelho em cada pedido. */
   function estado() {
     return {
-      timers: timers.running().map(({ id, nome, alarme, fim }) => ({ id, nome, alarme, fim })),
+      timers: timers.running().map(({ id, nome, alarme, fim, repetir }) => ({ id, nome, alarme, fim, repetir })),
       tocando: timers.ringing().length > 0,
       falando: !!(S.speaker && S.speaker.speaking),
       conversa: liveOn(),
