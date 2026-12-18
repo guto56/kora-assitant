@@ -43,8 +43,8 @@ import os  # noqa: E402
 os.environ.setdefault("KORA_STT", "navegador")
 import server  # noqa: E402
 
-CASOS = [((0.84, 0.7), True), ((0.75, 0.7), True), ((0.74, 0.7), False), ((0.73, 0.7), False),
-         ((0.93, 0.9), False), ((0.96, 0.9), True), ((0.80, None), True), ((0.72, None), False), ((None, 0.7), False)]
+CASOS = [((0.84, 0.7), True), ((0.74, 0.7), True), ((0.73, 0.7), True), ((0.72, 0.7), False), ((0.70, 0.7), False),
+         ((0.92, 0.9), False), ((0.93, 0.9), True), ((0.80, None), True), ((0.72, None), False), ((None, 0.7), False)]
 for (nota, limiar), quer in CASOS:
     ok = server.modelo_confiante(nota, limiar) == quer
     fail += not ok

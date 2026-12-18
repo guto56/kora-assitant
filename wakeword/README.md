@@ -17,7 +17,7 @@ microfone 16 kHz ─► melspectrogram.onnx ─► embedding_model.onnx ─► k
 3. Nota acima do limiar (por 1 ou 2 pedaços seguidos, depende da sensibilidade) e tem fala no VAD: acorda.
 4. A caixinha grava o comando junto com o "Kora" e manda para a nuvem. A nuvem transcreve e confere
    se a frase começa com "Kora" (`wake_check`), mas só quando a nota ficou perto do limiar: com folga
-   (limiar + 0,05) a nuvem confia no modelo. Se não começar, foi falso disparo: ela fica quieta.
+   (limiar + 0,03) a nuvem confia no modelo. Se não começar, foi falso disparo: ela fica quieta.
 
 Só o `kora.onnx` é treinado aqui. Treinar é ensinar a diferença entre "Kora" e todo o resto
 (principalmente palavras parecidas: agora, cara, hora, Laura, Cora…).

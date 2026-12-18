@@ -338,7 +338,7 @@ def modelo_confiante(nota: float | None, limiar: float | None) -> bool:
     """O modelo acordou com folga acima do limiar da sensibilidade: confia nele sem conferir o texto."""
     if nota is None:
         return False
-    return nota >= (limiar if limiar is not None else config.WAKE_LIMIAR_PADRAO) + config.WAKE_MARGEM
+    return round(nota, 3) >= round((limiar if limiar is not None else config.WAKE_LIMIAR_PADRAO) + config.WAKE_MARGEM, 3)
 
 
 class _NoWake(Exception):

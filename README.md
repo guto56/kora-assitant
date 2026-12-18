@@ -18,7 +18,7 @@ Assistente de voz tipo Alexa. Hoje roda no navegador, simulando a caixinha físi
 **Na nuvem** (o servidor FastAPI, `server.py` e `kora/`):
 
 - transcrição do áudio: ElevenLabs Scribe ou Cartesia Ink (sem chave, usa o texto do Chrome)
-- segunda checagem do nome: quando o modelo acorda com nota folgada (limiar + 0,05), a nuvem confia nele,
+- segunda checagem do nome: quando o modelo acorda com nota folgada (limiar + 0,03), a nuvem confia nele,
   como a Alexa; perto do limiar a transcrição tem que começar com "Kora" (ou "Agora?", "Cara,", "Coral,"…
   com pausa), senão foi falso disparo e a caixinha fica quieta
 - IA: OpenRouter
@@ -225,7 +225,7 @@ e "para". `conversa: true` quando a fala veio do modo conversa, sem "Kora": se n
 
 `wake_check: true` quando o modelo da wake word acordou a caixinha: o áudio começa com o "Kora" e a nuvem
 confere. Se a transcrição não começar com "Kora", vem `{"t":"nowake","d":"<o que ouviu>"}` e um `done` sem resposta.
-Com `wake_score` pelo menos `KORA_WAKE_MARGEM` (0,05) acima de `wake_threshold` (o limiar da sensibilidade em uso;
+Com `wake_score` pelo menos `KORA_WAKE_MARGEM` (0,03) acima de `wake_threshold` (o limiar da sensibilidade em uso;
 sem ele, 0,7), a nuvem não confere o texto e responde.
 Junto, para o aprendizado (opcionais): `wake_score` (a nota do modelo), `wake_at` (segundos, no áudio, em que
 ele acordou), `chrome_kora` (o Chrome também ouviu "Kora") e `aprender: false` para não guardar o trecho.
