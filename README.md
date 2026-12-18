@@ -20,32 +20,18 @@ Assistente de voz tipo Alexa. Hoje roda no navegador, simulando a caixinha físi
 - voz: ElevenLabs ou Cartesia, em streaming (sem chave, usa edge-tts, grátis)
 - Home Assistant, webhooks e MCP, como antes
 
-## Rodar
+## Ligar
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env   # e preencha as chaves que tiver
-uvicorn server:app --reload
+./kora.sh
 ```
 
-Abra http://localhost:8000 no Chrome. A Kora liga sozinha, como uma Alexa: ao abrir, ao
-recarregar, se o microfone cair ou se o servidor reiniciar (tenta de novo a cada 3 segundos).
-Só o botão **Desligar** desliga, e recarregar a página liga de novo.
-
-No Chrome normal sobra um clique: ele segura o som até o primeiro toque ou tecla na página
-(regra de autoplay do navegador), e na primeira vez pede a permissão do microfone.
-
-### Modo caixinha (sem nenhum clique)
-
-```bash
-./caixinha.sh
-```
-
-Abre o Chrome em tela cheia num perfil só da Kora, com o som e o microfone liberados
-(`--autoplay-policy=no-user-gesture-required` e `--use-fake-ui-for-media-stream`), espera o
-servidor subir e reabre sozinho se o Chrome fechar. Para sair: Ctrl+C no terminal e Cmd+Q.
-A página antiga continua em http://localhost:8000/classico.
+É o único jeito de ligar, como tirar a caixinha da caixa e pôr na tomada. Na primeira vez ele
+prepara o Python e cria o `.env` a partir do `.env.example` (preencha suas chaves e rode de novo).
+Depois ele sobe o servidor e abre o Chrome em tela cheia, num perfil só da Kora, com o som e o
+microfone liberados: ela já começa ligada, sem clique. Se o servidor ou o Chrome caírem, ele religa
+os dois sozinho, e a página reconecta o microfone e o servidor a cada 3 segundos.
+Para desligar: Ctrl+C no terminal.
 
 ## Tamanho das respostas
 
@@ -126,3 +112,9 @@ Resposta: uma linha JSON por evento (NDJSON), na ordem em que acontecem:
 | `fetch` com NDJSON | HTTP ou WebSocket do ESP-IDF com o mesmo formato |
 | Web Audio tocando PCM 24 kHz | amplificador I2S (MAX98357A) + alto-falante |
 | anel e botões na tela (`firmware.js`) | anel de LEDs WS2812 e 4 botões físicos |
+
+## Desenvolvimento
+
+Para mexer no código sem o modo caixinha: `.venv/bin/python -m uvicorn server:app --reload` e abra
+http://localhost:8000 num Chrome comum (aí ele segura o som até o primeiro toque na página).
+A página antiga continua em http://localhost:8000/classico.
