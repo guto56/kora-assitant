@@ -58,6 +58,7 @@ mudar os ajustes e conectar ou desconectar contas.
 | Rotina bom dia | "bom dia", "como tá meu dia?" | nada: fala a hora e o clima. Com a Google Agenda conectada, também os compromissos de hoje |
 | Hora e data | "que horas são?", "que dia é hoje?" | nada |
 | Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | o endereço da casa e o botão **Conectar** (login do próprio Home Assistant) |
+| Ar-condicionado (Gree) | "liga o ar", "ar em 22 graus", "deixa o ar mais frio", "modo seco", "ventilação do ar no máximo", "liga o swing do ar", "desliga o ar daqui a 1 hora", "como está o ar?" | nada: a Kora acha o ar Gree sozinha no mesmo Wi-Fi e controla pela rede local, sem conta e sem nuvem. Sem Gree, usa o ar do Home Assistant |
 | Pesquisa na web | "quanto tá o dólar?" | `OPENROUTER_API_KEY` |
 | Modo conversa | "Kora, modo conversa" liga uma conversa livre: você fala à vontade sem dizer "Kora" por até 3 minutos (anel rosa e o tempo que falta na tela). "Encerra a conversa", "chega de conversa" ou "para" desliga | nada |
 
@@ -125,6 +126,21 @@ e vídeo mostrando o uso.
 endereço dela (`http://127.0.0.1:8000/`), sem cadastro nenhum. A Kora renova o acesso sozinha; ele
 só vence se ficar 90 dias sem uso. Para o dono, `HA_URL` e `HA_TOKEN` (token de longa duração) no
 `.env` continuam funcionando quando não há casa conectada pelo botão.
+
+### Ar-condicionado Gree
+
+Não precisa de conta nem de app: a Kora conversa com o ar direto pela rede local (o mesmo jeito que o
+app Gree+ / EWPE Smart usa dentro de casa). Na primeira vez ela procura sozinha; o cartão
+**Ar-condicionado** no menu Skills mostra "Conectado: nome do ar". Se não aparecer:
+
+1. O ar precisa estar ligado na tomada e no **mesmo Wi-Fi** deste computador (rede de visitantes ou
+   2,4/5 GHz separadas às vezes isolam os aparelhos).
+2. Ele precisa ter sido pareado uma vez no app **Gree+** ou **EWPE Smart** (é isso que coloca ele no Wi-Fi).
+3. Se souber o IP dele (aparece no roteador), digite no cartão e clique em **Procurar**, ou coloque
+   em `KORA_AR_IP` no `.env`.
+
+Funciona com o firmware antigo e com o novo (criptografia diferente), sem instalar nada a mais.
+Se o ar estiver no Home Assistant em vez disso, a skill usa a entidade `climate` de lá.
 
 ### Criar uma skill nova
 
@@ -249,6 +265,7 @@ python tests/test_seguranca.py  # identidade, jailbreak, injection na pesquisa e
 python tests/test_seguranca_servidor.py  # só localhost, outros sites, tamanho, limite de pedidos, log sem segredos
 python tests/test_seguranca.py --real  # as mesmas perguntas no modelo de verdade (usa a chave do .env, gasta centavos)
 python tests/test_skills.py     # skills, menu, timers, comandos, casa e modo conversa
+python tests/test_ar.py         # ar Gree simulado (firmware antigo e novo): achar, ligar, temperatura, timer, menu
 python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)
 python tests/test_lembretes_listas.py  # lembretes (guardar, tocar na hora, reiniciar) e listas
 python tests/test_musica.py     # Spotify simulado: login PKCE, tocar, pausar, sem aparelho, sem Premium
