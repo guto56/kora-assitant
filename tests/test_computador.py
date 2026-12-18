@@ -271,7 +271,8 @@ def test_frases_que_nao_sao_do_computador() -> None:
     for frase in ["conecta no meu computador", "Kora, acessa meu computador", "se conecta ao meu macbook",
                   "entra no meu notebook", "controla meu pc", "pode conectar no computador por favor",
                   "desconecta", "Kora, desconecta do computador", "sai do meu computador",
-                  "encerra a conexão com o computador", "o computador está conectado"]:
+                  "encerra a conexão com o computador", "o computador está conectado",
+                  "Kora, conecta no Orla", "conecta na Orla", "se conecta com a Orla", "desconecta do Orla"]:
         assert sk.reconhece(skills.Ctx(frase)), frase
     # "para" com o modo conversa ligado continua encerrando a conversa, não o computador
     assert rota("para", {"conversa": True}).acoes == [{"tipo": "conversa", "ligar": False}]

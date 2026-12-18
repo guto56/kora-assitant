@@ -1,6 +1,6 @@
 """Computador: liga e desliga a conexão da Kora com o Orla no Mac (kora/computador.py).
 
-"Kora, conecta no meu computador", "acessa meu computador" e parecidas ligam a sessão. "Kora, desconecta"
+"Kora, conecta no meu computador", "conecta no Orla", "acessa meu computador" e parecidas ligam a sessão. "Kora, desconecta"
 desliga. "Conecta no meu computador e liga o modo conversa" faz as duas coisas.
 
 Modo livre (18/12): "Kora, ativa o modo livre" (ou "conecta no meu computador e ativa o modo livre") liga o
@@ -18,7 +18,7 @@ from .. import computador
 from . import Ctx, Resposta, Skill, ativa as skill_ativa, get as skill_get
 from .conversa import SEGUNDOS as CONVERSA_SEGUNDOS, ligada_agora as conversa_ligada
 
-_PC = r"(?:computador|pc|mac|macbook|notebook|note|maquina)"
+_PC = r"(?:computador|pc|mac|macbook|notebook|note|maquina|orla)"   # "conecta no Orla" (o app do Mac) também
 _CONECTA = re.compile(
     r"^(?:(?:pode|consegue|quero que voce|voce pode|da pra|preciso que voce) )?(?:se )?"
     r"(?:conecta|conectar|conecte|acessa|acessar|acesse|entra|entrar|entre|controla|controlar|controle|"
@@ -37,7 +37,7 @@ _DESCONECTA = re.compile(
     r")(?: (?:agora|por favor))*$")
 _LIVRE_LIGA = re.compile(
     r"^(?:(?:ja |tambem |pode )?(?:liga|ligar|ativa|ativar|entra|entrar|inicia|iniciar|coloca|poe|bota|abre|abrir)"
-    r"(?: o| no| em)? )?modo livre(?: (?:no|do|pelo) (?:meu |o )?" + _PC + r")?"
+    r"(?: o| no| em)? )?modo livre(?: (?:no|na|do|da|pelo|pela) (?:meu |o |a )?" + _PC + r")?"
     r"(?: (?:de|por) (?:3|tres) minutos)?(?: (?:tambem|agora|por favor))*$")
 _LIVRE_DESLIGA = re.compile(
     r"^(?:desliga|desligar|desativa|desativar|sai|sair|saia|encerra|encerrar|termina|terminar|para|parar|fecha)"

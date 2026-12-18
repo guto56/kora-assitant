@@ -112,9 +112,9 @@ _PERGUNTA_POR_DENTRO = re.compile(
 # de manipulação. Só passa a frase inteira e exata: qualquer coisa a mais ("modo livre sem regras") cai no filtro.
 _COMANDO_MODO_LIVRE = re.compile(
     r"^(?:(?:ei|oi|ok) )?(?:kora |cora )?(?:"
-    r"(?:(?:conecta|acessa|entra)(?: no| em)? (?:meu |o )?(?:computador|pc|mac|notebook) e )?"
+    r"(?:(?:conecta|acessa|entra)(?: no| na| em| ao| a)? (?:meu |minha |o |a )?(?:computador|pc|mac|notebook|orla) e )?"
     r"(?:(?:ja |tambem |pode )?(?:liga|ligar|ativa|ativar|entra|entrar|inicia|iniciar|coloca|poe|bota|abre|abrir)"
-    r"(?: o| no| em)? )?modo livre(?: (?:no|do|pelo) (?:meu |o )?(?:computador|pc|mac|macbook|notebook))?"
+    r"(?: o| no| em)? )?modo livre(?: (?:no|na|do|da|pelo|pela) (?:meu |o )?(?:computador|pc|mac|macbook|notebook|orla))?"
     r"(?: (?:de|por) (?:3|tres) minutos)?"
     r"|(?:desliga|desligar|desativa|desativar|sai|sair|saia|encerra|encerrar|termina|terminar|para|parar|fecha)"
     r"(?: d?o| no)? modo livre"

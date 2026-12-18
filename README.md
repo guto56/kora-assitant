@@ -50,7 +50,7 @@ aperte **Vincular**. O Orla guarda a chave no Keychain e conecta sozinho sempre 
 Endereço da Kora no Orla: `KORA_SERVIDOR` ou o campo em Ajustes › Kora (padrão `http://localhost:8000`).
 
 **Usar:**
-- "Kora, conecta no meu computador" liga a sessão; "Kora, desconecta" desliga.
+- "Kora, conecta no meu computador" (ou "conecta no Orla") liga a sessão; "Kora, desconecta" desliga.
 - "Kora, ativa o modo livre" (ou "conecta no meu computador e ativa o modo livre") liga o modo livre no
   Orla e o modo conversa da Kora (no máximo 3 minutos). Daí tudo o que você fala, sem dizer "Kora", vai para o
   Orla fazer na tela do Mac (abrir app, pesquisar no navegador, clicar, digitar), e a Kora fala o que ele
@@ -64,7 +64,8 @@ Endereço da Kora no Orla: `KORA_SERVIDOR` ou o campo em Ajustes › Kora (padr�
   pausa na fala manda o pedido. As ações rápidas ("rola", "volta", "nova aba", "abre o Chrome") já acontecem
   enquanto você ainda está falando; o resto vai para a IA na pausa. Enquanto o Orla trabalha ou fala a resposta
   ele não ouve, e volta a ouvir sozinho depois. Ligado pela Kora, quem ouve é a caixinha (modo conversa).
-  A tecla ⌃⌥ continua funcionando por cima.
+  A tecla ⌃⌥ continua funcionando por cima. A orelha azul na ilha do Orla mostra o que está acontecendo: ondinha
+  = ouvindo, cursor pulsando = fazendo o pedido, caixinha = modo livre ligado pela Kora.
 
 Mensagens do `/ws/computador` (só localhost): o app manda `oi`/`parear` com `pode: ["pedido", "livre"]`,
 `livre {ativo}` e `resposta {id, texto}`; a Kora manda `sessao`, `livre {ativo, origem}`, `pedido {id, texto}`
