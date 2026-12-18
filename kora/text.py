@@ -47,11 +47,16 @@ def _is_wake(word: str, comma: bool) -> bool:
     return comma and 3 <= len(w) <= 6 and min(_edit(w, "kora"), _edit(w, "cora")) <= 2
 
 
+def _paused(word: str) -> bool:
+    """A transcrição pôs pausa depois da palavra ("Agora?", "Cara,", "Kora."): é como a pessoa chama."""
+    return bool(re.search(r"[,.!?:;…]$", word))
+
+
 def strip_wake(text: str) -> str:
     """Removes the wake word typed or spoken at the start or end ("Kora, acende a luz",
     "Corre, que horas são?")."""
     words = text.strip().split()
-    while len(words) > 1 and _is_wake(words[0], words[0].endswith(",")):
+    while len(words) > 1 and _is_wake(words[0], _paused(words[0])):
         words.pop(0)
     if len(words) == 1 and norm(words[0]) in WAKE_WORDS:
         words.pop(0)
@@ -65,6 +70,10 @@ _WAKE_TARGET = "kora"
 _WAKE_MISHEARINGS = {"gora", "kola", "karol", "coura", "koura", "kore", "core", "korah", "cora"}
 _WAKE_COMMON = {"cara", "hora", "horas", "ora", "agora", "cola", "nora", "coro", "cura", "cor", "corda",
                 "gorda", "bora", "fora", "mora", "dora", "aurora", "coral", "corpo", "conta"}
+# Como a transcrição costuma escrever "Kora" dito de verdade (o log do teste: "Agora? Que horas são?",
+# "Cara, que dia é hoje?"). Só valem logo depois de o modelo disparar, como primeira palavra.
+_WAKE_SOUNDALIKE_RARE = {"cora", "corra", "korra", "gora", "kola", "coura", "koura", "quora", "kora"}
+_WAKE_SOUNDALIKE_COMMON = {"agora", "cara", "hora", "ora", "cola"}   # palavras comuns: exigem pausa depois
 _WAKE_FILLERS = {"ei", "ey", "hey", "oi", "ok", "okay", "e", "ah", "o", "alo", "ola", "psiu", "opa"}
 
 
@@ -108,12 +117,19 @@ def wake_word_score(word: str) -> float:
     return 0.0
 
 
-def wake_at_start(text: str, threshold: float = 0.7) -> bool:
-    """True quando a transcrição começa com "Kora" (pode ter "ei", "ok"… antes)."""
+def wake_at_start(text: str, threshold: float = 0.7, after_trigger: bool = False) -> bool:
+    """True quando a transcrição começa com "Kora" (pode ter "ei", "ok"… antes).
+
+    after_trigger: o modelo da wake word acabou de disparar. Aí a primeira palavra também vale se for
+    um jeito comum de a transcrição escrever "Kora": cora, corra… sempre; agora, cara, hora só com
+    pausa logo depois ("Agora? Que horas são?"), porque "agora não" ou "a hora que" são fala normal."""
     for w in text.strip().split()[:3]:
         if wake_word_score(w) >= threshold:
             return True
-        if norm(w) not in _WAKE_FILLERS:
+        n = norm(w)
+        if after_trigger and (n in _WAKE_SOUNDALIKE_RARE or (n in _WAKE_SOUNDALIKE_COMMON and _paused(w))):
+            return True
+        if n not in _WAKE_FILLERS:
             return False
     return False
 

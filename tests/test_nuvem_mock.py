@@ -91,6 +91,13 @@ def check(provider: str) -> None:
         assert "nowake" in kinds and "audio" not in kinds and "sent" not in kinds, kinds
         assert events[-1]["t"] == "done" and events[-1]["reply"] == "", events[-1]
         assert n_tts == len([q for q in seen if "text-to-speech" in str(q.url) or "tts/bytes" in str(q.url)])
+        # a nuvem às vezes escreve o "Kora" de verdade como "Agora?" (log do teste de 18/12): responde
+        transcript["text"] = "Agora? Que horas são?"
+        r = await client.post("/api/kora/voz", json=body)
+        events = [json.loads(x) for x in r.text.splitlines() if x.strip()]
+        kinds = [e["t"] for e in events]
+        assert "nowake" not in kinds and "audio" in kinds, kinds
+        assert next(e for e in events if e["t"] == "sent")["d"].startswith("Agora são"), events
 
     asyncio.run(run())
     print(f"{provider}: ok")
