@@ -877,7 +877,11 @@ class MLP:
 def treinar(args):
     """Treina --comissao modelos com sementes diferentes e junta num só (a média das notas deles):
     erra menos que um sozinho e continua sendo o mesmo tipo de rede."""
-    if args.comissao <= 1:
+    junto = []      # --junto-com velho.onnx:0.4 (lido antes de treinar: pode ser o próprio --saida)
+    for item in args.junto_com or []:
+        arq, _, peso = item.rpartition(":")
+        junto.append((Path(arq).read_bytes(), float(peso)))
+    if args.comissao <= 1 and not junto:
         return _treinar_um(args, args.seed, Path(args.saida))
     from juntar_modelos import juntar
     saida = Path(args.saida)
@@ -887,9 +891,18 @@ def treinar(args):
         log(f"modelo {k + 1} de {args.comissao}")
         _treinar_um(args, args.seed + k, p)
         partes.append(p)
+    pesos = [1.0] * len(partes)
+    if junto:
+        resto = 1.0 - sum(w for _, w in junto)
+        pesos = [resto / len(partes)] * len(partes)
+        for i, (dados, w) in enumerate(junto):
+            p = DADOS / f"junto_{i}.onnx"
+            p.write_bytes(dados)
+            partes.append(p)
+            pesos.append(w)
     saida.parent.mkdir(parents=True, exist_ok=True)
-    juntar(saida, partes)
-    log(f"comissão de {args.comissao} modelos gravada em {saida} ({saida.stat().st_size // 1024} KB)")
+    juntar(saida, partes, pesos)
+    log(f"{len(partes)} modelos juntados em {saida} ({saida.stat().st_size // 1024} KB)")
 
 
 def _treinar_um(args, semente: int, saida: Path):
@@ -984,7 +997,7 @@ def detectar(scores, limiar, seguidos=1, espera=25):
     return disparos
 
 
-def _medir(sess, suf: str) -> dict | None:
+def _medir(sess, suf: str, grade=None) -> dict | None:
     """Mede um modelo num conjunto de teste (suf "" = espeak/MBROLA, "_neural" = Kokoro/Piper)."""
     if not all((DADOS / f).exists() for f in (f"feat_teste{suf}.npz", f"fluxo_neg_teste{suf}.npz", f"fluxo_pos_teste{suf}.npz")):
         return None
@@ -1005,7 +1018,7 @@ def _medir(sess, suf: str) -> dict | None:
     marcas = pos["marcas"]
     y = te["y"]
     res = {"horas_sem_kora": round(horas, 2), "kora_no_fluxo": int(len(marcas)), "limiares": {}}
-    grade = (0.2, 0.3, 0.4, 0.45, 0.5, 0.55, 0.6, 0.62, 0.65, 0.67, 0.7, 0.72, 0.75, 0.8, 0.85, 0.88, 0.9, 0.93, 0.95, 0.97)
+    grade = grade or (0.2, 0.3, 0.4, 0.42, 0.45, 0.5, 0.55, 0.6, 0.62, 0.65, 0.67, 0.7, 0.72, 0.75, 0.8, 0.85, 0.88, 0.9, 0.93, 0.95, 0.97)
     for lim, seg in [(l, k) for k in (1, 2) for l in grade]:
         fp = len(detectar(sn, lim, seg)) / horas
         d = detectar(sp, lim, seg)
@@ -1096,6 +1109,8 @@ def main():
     ap.add_argument("--gravacoes", help="pasta com gravações reais (<pessoa>/kora/*.wav, <pessoa>/outras/*.wav)")
     ap.add_argument("--epocas", type=int, default=60)
     ap.add_argument("--lote", type=int, default=512)
+    ap.add_argument("--junto-com", nargs="*", metavar="ARQ:PESO",
+                    help="mistura modelos prontos na comissão, ex. o anterior: --junto-com antigo.onnx:0.4")
     ap.add_argument("--comissao", type=int, default=3, help="quantos modelos treinar e juntar num só")
     ap.add_argument("--oculta", type=int, default=192, help="tamanho das camadas do classificador")
     ap.add_argument("--lr", type=float, default=1e-3)

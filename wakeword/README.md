@@ -30,8 +30,9 @@ GitHub, sem conta) por `python wakeword/baixar_vozes.py` para `wakeword/dados/vo
 - **Kokoro** (Apache-2.0): 54 vozes prontas. Cada fala usa uma **mistura aleatória de 1 a 3 delas**,
   o que dá um "falante" novo a cada fala, sempre com a pronúncia do português do Brasil (às vezes com
   pronúncia de inglês ou espanhol, para ter sotaque) e velocidade variada.
-- **Piper**: 9 vozes de várias línguas (português, inglês com 904 falantes, holandês, polonês, alemão,
-  espanhol, catalão, inglês britânico, francês) falando "Kora" com os fonemas do português: sotaques diferentes.
+- **Piper**: 9 vozes de várias línguas falando "Kora" com os fonemas do português, o que dá sotaques
+  diferentes. 8 entram no treino (português, inglês com 904 falantes, holandês, polonês, alemão, espanhol,
+  catalão, inglês britânico) e a francesa fica guardada só para o teste.
 - **espeak-ng** e **MBROLA** br1 a br4, se estiverem instalados (opcional; ~100 variações de voz).
 - cada fala passa por mudança de tom, velocidade e "tamanho de garganta", eco de sala de vários tamanhos,
   ruído (ventilador, TV, conversa de fundo, música, chiado), filtro de microfone e volume variado
@@ -53,20 +54,38 @@ Mas são vozes sintéticas: com gente de verdade o resultado muda. Por isso a p�
 
 ## Números do modelo atual
 
-Medido em vozes **sintéticas** que ficaram fora do treino (14 variantes do espeak-ng e a voz MBROLA br4), não em vozes reais. Ainda não há medição com gente de verdade.
+Medido em vozes **sintéticas** que ficaram fora do treino, não em vozes reais. Ainda não há medição com
+gente de verdade.
 
-- **Acerto ao vivo:** de 2000 "Kora" ditos no meio de um fluxo contínuo de fala, quantos dispararam.
-- **Falsos por hora:** disparos em 1 h de fala sem "Kora". Metade dessa fala são palavras parecidas (agora, cara, hora, Laura, coral…), então é bem mais difícil do que uma casa normal e o número real deve ser menor.
+- **Acerto ao vivo:** de ~2000 "Kora" ditos no meio de um fluxo contínuo de fala, quantos dispararam.
+- **Falsos por hora:** disparos em 1 h de fala sem "Kora". Metade dessa fala são palavras parecidas
+  (agora, cara, hora, Laura, coral…), então é bem mais difícil do que uma casa normal e o número real
+  deve ser menor. Com 1 h de teste, uma diferença de 1 ou 2 falsos por hora é sorte, não diferença real.
 
-| sensibilidade | limiar | acerto ao vivo | falsos por hora |
-|---|---|---|---|
-| baixa | 0.9 x1 | 28% | 4 |
-| média (padrão) | 0.7 x1 | 50% | 36 |
-| alta | 0.5 x1 | 64% | 90 |
+O modelo de agora (dezembro de 2026) é uma mistura: 40% do modelo anterior e 60% de três modelos novos
+treinados com as vozes Kokoro e Piper. Sozinhos, os novos eram bem melhores nas vozes neurais e um pouco
+piores nas do espeak; juntos, ficam iguais ou melhores nos dois testes. Os limiares mudaram um pouco
+para cada sensibilidade pegar mais "Kora" sem disparar mais à toa:
 
-Outros pontos da curva estão em `static/device/models/kora.avaliacao.json`. Em duas falas de voz neural (os arquivos de `tests/fixtures/`) o modelo dá nota 0.93 e 0.95, bem acima do limiar.
+| sensibilidade | antes: limiar · espeak · neurais | agora: limiar · espeak · neurais |
+|---|---|---|
+| baixa | 0.9 · 30%, 6/h · 16%, 9/h | 0.88 · 33%, 6/h · 24%, 8/h |
+| média (padrão) | 0.7 · 51%, 32/h · 35%, 42/h | 0.67 · 50%, 30/h · 42%, 42/h |
+| alta | 0.5 · 65%, 88/h · 51%, 110/h | 0.42 · 66%, 86/h · 62%, 106/h |
 
-O modelo é fraco ainda: o espeak tem pouca variedade de vozes e o modelo aprende as vozes do treino mais do que a palavra. O que mais melhora é gravar a sua voz e a da família em `/gravar` e treinar de novo com `--gravacoes`. Os falsos disparos são barrados pela checagem na nuvem: se a transcrição não começa com "Kora", a caixinha não responde, mas cada falso disparo gasta uma transcrição.
+(cada célula: acerto ao vivo, falsos por hora; todos com 1 pedaço de 80 ms acima do limiar). Na média, o
+espeak ficou igual (50% contra 51%, diferença de 8 "Kora" em 2000) com 2 falsos a menos por hora, e as
+vozes neurais subiram de 35% para 42% com os mesmos falsos. Somando os dois testes (4000 "Kora"):
+46% contra 43%, com 72 falsos em 2 h contra 74.
+
+Outros pontos da curva estão em `static/device/models/kora.avaliacao.json` (no topo o teste espeak, em
+`neural` o das vozes Kokoro/Piper). Nas duas falas de voz neural de `tests/fixtures/` o modelo dá nota
+0.93 e 0.94 (antes 0.94 e 0.95), acima do limiar mais alto (0.88).
+
+O modelo ainda é fraco: são vozes sintéticas, e o modelo aprende as vozes do treino mais do que a palavra.
+O que mais melhora é gravar a sua voz e a da família em `/gravar` e treinar de novo com `--gravacoes`.
+Os falsos disparos são barrados pela checagem na nuvem: se a transcrição não começa com "Kora", a
+caixinha não responde, mas cada falso disparo gasta uma transcrição.
 
 ## Treinar de novo no Mac
 
@@ -76,13 +95,24 @@ Não precisa de Homebrew: o Kokoro e o Piper vêm do pip, e as vozes são baixad
 cd kora-assitant
 python3 -m venv .venv-ww && source .venv-ww/bin/activate
 pip install -r wakeword/requirements.txt
-python wakeword/baixar_vozes.py          # uma vez: ~700 MB em wakeword/dados/vozes/
+python wakeword/baixar_vozes.py          # uma vez: ~600 MB em wakeword/dados/vozes/
 python wakeword/kora_ww.py tudo
 ```
 
 O `tudo` faz as quatro etapas com os valores usados no modelo atual (vozes, features, treinar uma
 "comissão" de 3 modelos e juntar, avaliar). No fim ele grava `static/device/models/kora.onnx` e
-`kora.avaliacao.json` (os números). Recarregue a página da Kora e pronto.
+`kora.avaliacao.json` (os números). Recarregue a página da Kora e pronto. Compare os números novos com
+os de antes (o git guarda o `kora.avaliacao.json` anterior) antes de ficar com o modelo novo.
+
+Para misturar o modelo que já existe, como foi feito no atual, acrescente `--junto-com` com o peso dele
+(o arquivo é lido antes de ser sobrescrito):
+
+```bash
+cp static/device/models/kora.onnx wakeword/dados/kora_anterior.onnx
+python wakeword/kora_ww.py tudo --junto-com wakeword/dados/kora_anterior.onnx:0.4
+```
+
+Ou junte modelos prontos à mão: `python wakeword/juntar_modelos.py novo.onnx a.onnx:0.4 b.onnx:0.6`.
 
 - Precisa de um Python que tenha `onnxruntime` no pip (o 3.12 ou 3.13 servem; no 3.15 pode ainda não ter).
   O aprendizado com o uso (mais abaixo) não precisa disso: ele roda só com numpy.
