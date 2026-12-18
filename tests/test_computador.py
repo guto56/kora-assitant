@@ -96,7 +96,7 @@ def test_pareamento_completo() -> None:
             ok = msg(ws)
             assert ok["t"] == "ok" and ok["aparelho"] == aparelho
             assert c.get("/api/computador").json()["online"] == 1
-            assert c.get("/api/health").json()["computador"] == {"pareados": 1, "online": 1, "sessao": False}
+            assert c.get("/api/health").json()["computador"] == {"pareados": 1, "online": 1, "sessao": False, "livre": False, "livre_fim": ""}
         assert c.get("/api/computador").json()["online"] == 0
 
 

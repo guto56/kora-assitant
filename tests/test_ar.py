@@ -108,7 +108,9 @@ class ArFalso:
 
 def limpar() -> None:
     dados.gravar(ar.ARQUIVO, {})
-    ar.SKILL._achados, ar.SKILL._erro, ar.SKILL._procurou = [], "", 0.0
+    # -inf, como no código: monotonic() é pequeno num Mac/VM recém-ligado (no GitHub, 0.0 fazia não procurar)
+    ar.SKILL._achados, ar.SKILL._erro, ar.SKILL._procurou = [], "", float("-inf")
+    ar.SKILL._ultimo = float("-inf")
     ar.SKILL._cancelar_timer()
 
 
