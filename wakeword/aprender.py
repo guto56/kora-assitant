@@ -105,6 +105,10 @@ def carregar(c) -> list[dict]:
         w = j.with_suffix(".wav")
         if m.get("id") and m.get("rotulo") and w.exists():
             m["_wav"] = w
+            # mesma regra do servidor: nota com folga acima do limiar nunca vira negativo
+            if m["rotulo"] == "nao" and m.get("nota") is not None and round(float(m["nota"]), 3) >= round(
+                    float(m.get("limiar") or 0.7) + float(os.getenv("KORA_WAKE_MARGEM", "0.03")), 3):
+                m["rotulo"] = "duvida"
             out.append(m)
     return out
 
