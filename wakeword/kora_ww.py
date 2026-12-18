@@ -7,17 +7,21 @@ Como funciona (mesmo esquema do openWakeWord):
 Só o classificador é treinado; os dois primeiros modelos vêm prontos do openWakeWord.
 
 Etapas (rode na ordem, ou `tudo`):
-  vozes      gera as falas sintéticas (espeak-ng + MBROLA; Piper e gravações suas se tiver)
+  vozes      gera as falas sintéticas: Kokoro e Piper (vozes neurais abertas, baixadas uma vez com
+             `python wakeword/baixar_vozes.py`) e espeak-ng + MBROLA se estiverem instalados
   features   aumenta (eco de sala, ruído, outra "pessoa") e transforma em embeddings
   treinar    treina o classificador e exporta kora.onnx
   avaliar    mede acerto e falsos disparos no conjunto de teste (vozes que o treino nunca ouviu)
 
 Exemplo:
+  python wakeword/baixar_vozes.py          # uma vez: ~700 MB de vozes em wakeword/dados/vozes/
   python wakeword/kora_ww.py tudo
-  python wakeword/kora_ww.py tudo --piper ~/piper-vozes      # com vozes neurais do Piper
   python wakeword/kora_ww.py tudo --gravacoes wakeword/dados/gravacoes
 
-Tudo é determinístico pela --seed. Nada aqui baixa coisa da internet.
+Os conjuntos de teste (espeak/MBROLA e neural) têm tamanho fixo e falantes que o treino nunca ouve;
+são gerados uma vez e reaproveitados, para comparar modelos sempre nas mesmas falas.
+O sorteio é determinístico pela --seed (a síntese neural tem um pouco de acaso). Este script não
+baixa nada da internet.
 """
 from __future__ import annotations
 
@@ -42,6 +46,7 @@ from scipy import signal
 AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI))
 import frases as F  # noqa: E402
+import vozes_neurais as V  # noqa: E402
 
 SR = 16000
 JANELA = 32000          # 2,0 s: dá exatamente 16 embeddings, o que o classificador vê
@@ -114,48 +119,9 @@ def vozes_mbrola() -> list[str]:
     return sorted(achadas)
 
 
-def espeak(texto: str, voz: str, vel: int, tom: int, tmp: str) -> np.ndarray | None:
-    out = os.path.join(tmp, "e.wav")
-    r = subprocess.run(["espeak-ng", "-v", voz, "-s", str(vel), "-p", str(tom), "-w", out, texto],
-                       capture_output=True)
-    if r.returncode or not os.path.exists(out) or os.path.getsize(out) < 1000:
-        return None
-    return ler_wav(out)
-
-
-class Piper:
-    """Vozes neurais do Piper (opcional): pasta com arquivos .onnx + .onnx.json.
-    Vozes boas para isto: pt_BR-faber-medium, pt_BR-cadu-medium, pt_BR-jeff-medium, pt_BR-edresson-low,
-    e a en_US-libritts_r-medium (900 falantes, com sotaque)."""
-
-    def __init__(self, pasta: str):
-        from piper import PiperVoice  # pip install piper-tts
-        self.vozes = []
-        for f in sorted(glob.glob(os.path.join(os.path.expanduser(pasta), "*.onnx"))):
-            v = PiperVoice.load(f)
-            n = int(getattr(v.config, "num_speakers", 1) or 1)
-            self.vozes.append((Path(f).stem, v, n))
-        if not self.vozes:
-            raise SystemExit(f"nenhuma voz .onnx em {pasta}")
-
-    def falar(self, texto, voz, falante, rng) -> np.ndarray:
-        import wave
-        _, v, _ = voz
-        with tempfile.NamedTemporaryFile(suffix=".wav") as t:
-            with wave.open(t.name, "wb") as w:
-                try:  # piper-tts >= 1.3
-                    from piper import SynthesisConfig
-                    cfg = SynthesisConfig(speaker_id=falante, length_scale=rng.uniform(0.8, 1.3),
-                                          noise_scale=rng.uniform(0.5, 0.9), noise_w_scale=rng.uniform(0.6, 1.0))
-                    v.synthesize_wav(texto, w, syn_config=cfg)
-                except ImportError:  # piper-tts 1.2
-                    v.synthesize(texto, w, speaker_id=falante, length_scale=rng.uniform(0.8, 1.3),
-                                 noise_scale=rng.uniform(0.5, 0.9), noise_w=rng.uniform(0.6, 1.0))
-            return ler_wav(t.name)
-
-
 def plano_de_vozes(seed: int):
-    """Divide as vozes em treino / validação / teste. O teste só tem vozes que o treino nunca ouviu."""
+    """Divide as vozes do espeak/MBROLA em treino / validação / teste. O teste só tem vozes que o
+    treino nunca ouviu. (As neurais são divididas em vozes_neurais.Plano.)"""
     rng = random.Random(seed)
     var = [v for v in variantes_espeak() if v not in ("whisperf",)]
     rng.shuffle(var)
@@ -183,58 +149,158 @@ def sortear_voz(rng, plano_split, ingles_frac=0.12):
     return (f"{base}+{var}" if var else base), False
 
 
+# Tamanho FIXO dos conjuntos de teste (não muda com --n-pos etc.): os números de antes e depois
+# são sempre medidos nas mesmas falas.
+TAMANHO_TESTE = dict(pos=int(os.getenv("KORA_WW_TESTE_POS", 1000)), par=int(os.getenv("KORA_WW_TESTE_PAR", 1000)),
+                     fra=int(os.getenv("KORA_WW_TESTE_FRA", 1333)), cmd=100)
+SEMENTE_SPLIT = {"treino": 0, "val": 1, "teste": 100, "teste_neural": 200}
+
+
+def _jobs(split: str, q: dict, rng: random.Random, plano: dict, pn: V.Plano | None, mistura: dict, frac_frase: float):
+    """Lista o que cada voz vai falar: {grupo: [(fonte, texto, opções, depois)]}.
+    mistura: fração de cada fonte (espeak, kokoro, piper) neste conjunto."""
+    pv = plano.get(split if split != "teste_neural" else "teste")
+    vsplit = "teste" if split.startswith("teste") else split
+    fontes = [f for f, p in mistura.items() if p > 0]
+    pesos = [mistura[f] for f in fontes]
+    frases_todas = F.FRASES + F.frases_geradas(4000, random.Random(rng.randrange(1 << 30)))
+
+    def voz(grupo=""):
+        # frases longas custam caro no Kokoro/Piper: metade delas sai do espeak (se tiver)
+        p = [w * (2.0 if (grupo == "fra" and f == "espeak" and split == "treino") else 1.0) for f, w in zip(fontes, pesos)]
+        fonte = rng.choices(fontes, weights=p)[0]
+        if fonte == "espeak":
+            nome, en = sortear_voz(rng, pv)
+            return fonte, {"voz": nome, "vel": rng.randint(110, 215), "tom": rng.randint(15, 85)}, en
+        o = pn.kokoro_voz(rng, vsplit) if fonte == "kokoro" else pn.piper_voz(rng, vsplit)
+        o["pausa"] = round(rng.uniform(0.03, 0.25), 3)
+        return fonte, o, o.get("lang", "").startswith("en")
+
+    out = {"pos": [], "par": [], "fra": [], "cmd": []}
+    for _ in range(q["pos"]):
+        fonte, o, en = voz()
+        k = rng.choice(F.GRAFIAS_EN if en else F.GRAFIAS)
+        if rng.random() < frac_frase:      # "Kora, que horas são" com a mesma voz
+            out["pos"].append((fonte, rng.choice(F.CHAMADAS_FRASE).format(k=k), o, rng.choice(F.COMANDOS)))
+        else:
+            out["pos"].append((fonte, rng.choice(F.CHAMADAS).format(k=k), o, None))
+    for _ in range(q["par"]):
+        fonte, o, _en = voz()
+        out["par"].append((fonte, rng.choice(F.PARECIDAS_FRASE).format(w=rng.choice(F.PARECIDAS)), o, None))
+    for _ in range(q["fra"]):
+        fonte, o, _en = voz("fra")
+        out["fra"].append((fonte, rng.choice(frases_todas), o, None))
+    for _ in range(q["cmd"]):
+        fonte, o, _en = voz()
+        out["cmd"].append((fonte, rng.choice(F.COMANDOS), o, None))
+    return out
+
+
+def _sintetizar_tudo(jobs: list, procs: int, pasta: str) -> list:
+    """Roda a síntese em `procs` processos em paralelo (cada um carrega as vozes uma vez)."""
+    ctx = _contexto(procs, precisa_fork=False)
+    if ctx is None:
+        V.iniciar(pasta, 0)
+        return [V.sintetizar(j) for j in jobs]
+    out, t0 = [], time.time()
+    with ctx.Pool(procs, initializer=V.iniciar, initargs=(pasta, 1)) as pool:
+        for i, r in enumerate(pool.imap(V.sintetizar, jobs, chunksize=4), 1):
+            out.append(r)
+            if i % max(1, len(jobs) // 10) == 0:
+                log(f"  {i}/{len(jobs)} falas ({time.time() - t0:.0f} s)")
+    return out
+
+
+def _contexto(procs: int, precisa_fork: bool = True):
+    """No Linux, fork (os processos herdam as falas já carregadas). No Mac o fork não é seguro: a síntese
+    usa spawn (cada processo só recebe o texto) e as features rodam num processo só."""
+    import multiprocessing as mp
+    if procs <= 1:
+        return None
+    if sys.platform.startswith("linux"):
+        return mp.get_context("fork")
+    return None if precisa_fork else mp.get_context("spawn")
+
+
 def gerar_vozes(args):
-    """Gera as falas sem efeito nenhum, separadas por conjunto. Salva em dados/vozes_<split>.pkl."""
-    rng = random.Random(args.seed)
+    """Gera as falas sem efeito nenhum, separadas por conjunto. Salva em dados/vozes_<split>.pkl.
+    Os conjuntos de teste têm tamanho fixo e só são gerados uma vez (use --refazer-teste para refazer)."""
     plano = plano_de_vozes(args.seed)
+    pasta = args.vozes
+    pn = V.Plano(Path(pasta))
+    usar_k = args.frac_kokoro if pn.tem("kokoro", "treino") else 0.0
+    usar_p = args.frac_piper if pn.tem("piper", "treino") else 0.0
+    if args.frac_kokoro and not usar_k:
+        log("Kokoro não encontrado (rode `python wakeword/baixar_vozes.py` e `pip install kokoro-onnx`): sem Kokoro")
+    if args.frac_piper and not usar_p:
+        log("vozes Piper não encontradas (rode `python wakeword/baixar_vozes.py` e `pip install piper-tts`): sem Piper")
+    tem_espeak = shutil.which("espeak-ng") is not None and bool(plano["treino"]["espeak"])
+    if not tem_espeak and not (usar_k or usar_p):
+        raise SystemExit("sem nenhuma voz: instale o espeak-ng ou baixe as vozes neurais (python wakeword/baixar_vozes.py)")
     DADOS.mkdir(parents=True, exist_ok=True)
-    (DADOS / "plano_vozes.json").write_text(json.dumps(plano, indent=1, ensure_ascii=False))
+    (DADOS / "plano_vozes.json").write_text(json.dumps({"espeak_mbrola": plano, "neurais": pn.resumo()}, indent=1, ensure_ascii=False))
     log("vozes espeak treino/val/teste:", len(plano["treino"]["espeak"]), len(plano["val"]["espeak"]),
         len(plano["teste"]["espeak"]), "| mbrola treino:", plano["treino"]["mbrola"], "teste:", plano["teste"]["mbrola"])
-    piper = Piper(args.piper) if args.piper else None
-    quantos = {
-        "treino": dict(pos=args.n_pos, par=args.n_par, fra=args.n_fra, cmd=300),
-        "val": dict(pos=max(150, args.n_pos // 8), par=max(200, args.n_par // 8), fra=max(150, args.n_fra // 8), cmd=60),
-        "teste": dict(pos=max(300, args.n_pos // 5), par=max(400, args.n_par // 5), fra=max(600, args.n_fra // 3), cmd=100),
-    }
-    frases_todas = F.FRASES + F.frases_geradas(4000, random.Random(args.seed + 1))
-    with tempfile.TemporaryDirectory() as tmp:
-        for split, q in quantos.items():
-            pv = plano[split]
-            out = {"pos": [], "par": [], "fra": [], "cmd": []}
+    log("neurais:", json.dumps(pn.resumo(), ensure_ascii=False))
+    mist_treino = {"espeak": max(0.0, 1 - usar_k - usar_p) if tem_espeak else 0.0, "kokoro": usar_k, "piper": usar_p}
+    conjuntos = {"teste": (TAMANHO_TESTE, {"espeak": 1.0})}
+    if pn.tem("kokoro", "teste") or pn.tem("piper", "teste"):
+        conjuntos["teste_neural"] = (TAMANHO_TESTE, {"kokoro": 0.6 if pn.tem("kokoro", "teste") else 0.0,
+                                                     "piper": 0.4 if pn.tem("piper", "teste") else 0.0})
+    conjuntos["val"] = (dict(pos=max(300, args.n_pos // 8), par=max(300, args.n_par // 8), fra=max(200, args.n_fra // 8), cmd=60), mist_treino)
+    conjuntos["treino"] = (dict(pos=args.n_pos, par=args.n_par, fra=args.n_fra, cmd=600), mist_treino)
+    if args.acrescentar:
+        # só junta mais falas ao treino que já existe (ex.: mais espeak, que é rápido de gerar)
+        conjuntos = {"treino": conjuntos["treino"]}
+    for split, (q, mistura) in conjuntos.items():
+        destino = DADOS / f"vozes_{split}.pkl"
+        antes = None
+        if args.acrescentar and destino.exists():
+            with open(destino, "rb") as fh:
+                antes = pickle.load(fh)
+        if split.startswith("teste") and destino.exists() and not args.refazer_teste:
+            log(f"{split}: já existe (teste fixo; --refazer-teste para gerar de novo)")
+            continue
+        if split == "teste" and not tem_espeak:
+            log("teste espeak/MBROLA: sem espeak-ng, pulado")
+            continue
+        rng = random.Random(args.seed * 1000 + SEMENTE_SPLIT[split] + (len(antes["pos"]) * 7919 if antes else 0))
+        jobs = _jobs(split, q, rng, plano, pn, mistura, args.frac_frase if split != "teste" else 0.0)
+        todos = [(g, j) for g, lista in jobs.items() for j in lista]
+        if split == "treino" and tem_espeak and args.extra_espeak and not args.acrescentar and mistura.get("espeak", 1) < 1:
+            # o espeak é rápido: mais falas dele dão mais variedade de sotaque/velocidade quase de graça
+            n = args.extra_espeak
+            extra = _jobs(split, dict(pos=n, par=n * 7 // 8, fra=n // 2, cmd=0), rng, plano, pn, {"espeak": 1.0}, args.frac_frase)
+            todos += [(g, j) for g, lista in extra.items() for j in lista]
+        t0 = time.time()
+        res = _sintetizar_tudo([j for _, j in todos], args.procs, pasta)
+        out = {"pos": [], "pos_fim": [], "pos_fonte": [], "par": [], "fra": [], "cmd": []}
+        if antes:
+            for g in out:
+                out[g] = list(antes.get(g, []))
+        for (g, j), r in zip(todos, res):
+            if r is None:
+                continue
+            x, fim = r
+            out[g].append(x)
+            if g == "pos":
+                out["pos_fim"].append(int(fim))
+                out["pos_fonte"].append(j[0])
+        with open(destino, "wb") as fh:
+            pickle.dump(out, fh)
+        fontes = {f: out["pos_fonte"].count(f) for f in set(out["pos_fonte"])}
+        log(f"{split}: " + ", ".join(f"{k}={len(out[k])}" for k in ("pos", "par", "fra", "cmd"))
+            + f" · 'Kora' por fonte {fontes} · com comando {sum(f >= 0 for f in out['pos_fim'])} · {time.time() - t0:.0f} s")
 
-            def falar(texto_pt, texto_en=None):
-                if piper and split == "treino" and rng.random() < args.piper_frac:
-                    voz = rng.choice(piper.vozes)
-                    try:
-                        return piper.falar(texto_pt, voz, rng.randrange(voz[2]), rng)
-                    except Exception as e:  # uma voz ruim não para tudo
-                        log("piper falhou:", e)
-                voz, en = sortear_voz(rng, pv)
-                txt = texto_en if (en and texto_en) else texto_pt
-                return espeak(txt, voz, rng.randint(110, 215), rng.randint(15, 85), tmp)
 
-            for _ in range(q["pos"]):
-                ch = rng.choice(F.CHAMADAS)
-                x = falar(ch.format(k=rng.choice(F.GRAFIAS)), ch.format(k=rng.choice(F.GRAFIAS_EN)))
-                if x is not None:
-                    out["pos"].append(aparar(x).astype(np.float32))
-            for _ in range(q["par"]):
-                w = rng.choice(F.PARECIDAS)
-                x = falar(rng.choice(F.PARECIDAS_FRASE).format(w=w))
-                if x is not None:
-                    out["par"].append(aparar(x).astype(np.float32))
-            for _ in range(q["fra"]):
-                x = falar(rng.choice(frases_todas))
-                if x is not None:
-                    out["fra"].append(aparar(x).astype(np.float32))
-            for _ in range(q["cmd"]):
-                x = falar(rng.choice(F.COMANDOS))
-                if x is not None:
-                    out["cmd"].append(aparar(x).astype(np.float32))
-            with open(DADOS / f"vozes_{split}.pkl", "wb") as fh:
-                pickle.dump(out, fh)
-            log(f"{split}: " + ", ".join(f"{k}={len(v)}" for k, v in out.items()))
+def carregar_vozes(split: str) -> dict:
+    """Lê dados/vozes_<split>.pkl e devolve tudo em float32 (fica em float16 no disco)."""
+    with open(DADOS / f"vozes_{split}.pkl", "rb") as fh:
+        v = pickle.load(fh)
+    for g in ("pos", "par", "fra", "cmd"):
+        v[g] = [np.asarray(x, np.float32) for x in v.get(g, [])]
+    v.setdefault("pos_fim", [-1] * len(v["pos"]))
+    return v
 
 
 # ============================================================================ aumento de dados
@@ -398,6 +464,7 @@ class Features:
     def __init__(self, threads: int = 0):
         import onnx
         o = ort.SessionOptions()
+        o.enable_cpu_mem_arena = False      # sem isso cada processo guarda GBs de memória do onnxruntime
         if threads:
             o.intra_op_num_threads = threads
         m = onnx.load(str(BASE / "melspectrogram.onnx"))
@@ -410,8 +477,8 @@ class Features:
     def mel_pedacos(self, ch: np.ndarray) -> np.ndarray:
         """ch: (M, 1760) em -1..1 -> (M, 8, 32), cada linha como se fosse a única (igual ao vivo)."""
         out = []
-        for i in range(0, len(ch), 8192):
-            x = (ch[i: i + 8192] * 32767).astype(np.float32)   # o openWakeWord trabalha na escala do int16
+        for i in range(0, len(ch), 2048):
+            x = (ch[i: i + 2048] * 32767).astype(np.float32)   # o openWakeWord trabalha na escala do int16
             db = self.mel.run([self._db], {"input": x})[0]       # (m, 1, 8, 32)
             piso = db.reshape(len(db), -1).max(axis=1) - 80.0
             db = np.maximum(db, piso[:, None, None, None])
@@ -429,7 +496,7 @@ class Features:
         """mel: (lote, quadros, 32) -> (lote, len(fins), 96); cada embedding vê os 76 quadros até `fim`."""
         b = mel.shape[0]
         jan = np.stack([mel[:, f - 76: f] for f in fins], axis=1).reshape(-1, 76, 32, 1).astype(np.float32)
-        out = [self.emb.run(None, {"input_1": jan[i: i + 4096]})[0] for i in range(0, len(jan), 4096)]
+        out = [self.emb.run(None, {"input_1": jan[i: i + 512]})[0] for i in range(0, len(jan), 512)]
         return np.concatenate(out).reshape(b, len(fins), 96)
 
     def janelas(self, x: np.ndarray, lote=256) -> np.ndarray:
@@ -456,7 +523,7 @@ class Features:
         return emb, fins // 8
 
 
-def colocar(fala: np.ndarray, fim_s: float, fundo: np.ndarray | None = None, depois: np.ndarray | None = None):
+def colocar(fala: np.ndarray, fim_s: float, fundo: np.ndarray | None = None, depois: np.ndarray | None = None, rng=None):
     """Monta uma janela de 2 s com a fala terminando `fim_s` antes do fim (o que vem depois entra no espaço)."""
     j = np.zeros(JANELA, np.float32) if fundo is None else fundo.copy()
     fim = JANELA - int(fim_s * SR)
@@ -467,7 +534,7 @@ def colocar(fala: np.ndarray, fim_s: float, fundo: np.ndarray | None = None, dep
     a = max(0, ini)
     j[a:fim] += fala[a - ini:]
     if depois is not None and fim < JANELA:
-        gap = int(np.random.default_rng().uniform(0.03, 0.2) * SR)
+        gap = int((rng or np.random.default_rng()).uniform(0.03, 0.2) * SR)
         d = depois[: max(0, JANELA - fim - gap)]
         j[fim + gap: fim + gap + len(d)] += d
     return j
@@ -497,22 +564,34 @@ class _Lote:
 
 
 def montar_janelas(vozes: dict, aum: Aumento, rng: np.random.Generator, copias_pos: int, copias_neg: int, feats):
-    """Devolve (embeddings, y). Positivas: "Kora" terminando nos últimos 0,05-0,40 s da janela."""
+    """Devolve (embeddings, y). Positivas: "Kora" terminando nos últimos 0,05-0,40 s da janela.
+    Quando a fala é "Kora, <comando>" dita de uma vez (pos_fim >= 0), a janela termina logo depois
+    do "Kora", com o começo do comando dentro dela, como ao vivo."""
     lote = _Lote(feats)
 
     def finalizar(j):
         return aum.nivel(aum.misturar(aum.mic(j)))
 
     cmds = vozes.get("cmd") or [np.zeros(1600, np.float32)]
-    for fala in vozes["pos"]:
+    fins = vozes.get("pos_fim") or [-1] * len(vozes["pos"])
+    for fala, fk in zip(vozes["pos"], fins):
         for _ in range(copias_pos):
-            f = aum.sala(aum.falante(fala) if rng.random() < 0.7 else fala)
-            f = normalizar(f)
-            depois = normalizar(cmds[rng.integers(len(cmds))]) * rng.uniform(0.5, 1) if rng.random() < 0.4 else None
+            g = aum.falante(fala) if rng.random() < 0.7 else fala
             fim = rng.uniform(0.05, 0.40)
-            lote.append(finalizar(colocar(f, fim, depois=depois)), 1)
+            if fk >= 0:
+                fk2 = int(fk * len(g) / max(1, len(fala)))           # o "falante" muda a duração
+                f = normalizar(aum.sala(g))
+                seg = f[: fk2 + int(fim * SR)]
+                j = np.zeros(JANELA, np.float32)
+                seg = seg[-JANELA:]
+                j[JANELA - len(seg):] = seg
+                lote.append(finalizar(j), 1)
+            else:
+                f = normalizar(aum.sala(g))
+                depois = normalizar(cmds[rng.integers(len(cmds))]) * rng.uniform(0.5, 1) if rng.random() < 0.4 else None
+                lote.append(finalizar(colocar(f, fim, depois=depois, rng=rng)), 1)
         # negativa difícil: a janela termina no meio do "Kora" (ainda não é para acordar)
-        f = normalizar(fala)
+        f = normalizar(fala[:fk] if fk >= 0 else fala)
         corte = int(len(f) * rng.uniform(0.25, 0.6))
         lote.append(finalizar(colocar(f[:corte], rng.uniform(0, 0.2))), 0)
     for grupo, copias in (("par", copias_neg), ("fra", copias_neg)):
@@ -532,43 +611,116 @@ def montar_janelas(vozes: dict, aum: Aumento, rng: np.random.Generator, copias_p
     return lote.fim()
 
 
+# ---------------------------------------------------------------------------- em paralelo
+# Os processos de trabalho herdam isto (fork, só no Linux); no Mac tudo roda num processo só.
+_G: dict = {}
+
+
+def _fatia(vozes: dict, k: int, n: int) -> dict:
+    out = {g: vozes[g][k::n] for g in ("pos", "par", "fra")}
+    out["pos_fim"] = list(vozes.get("pos_fim") or [-1] * len(vozes["pos"]))[k::n]
+    out["cmd"] = vozes.get("cmd", [])
+    return out
+
+
+def _aumento(semente: int, n_rirs: int) -> Aumento:
+    return Aumento(np.random.default_rng(semente), _G["ruidos"], n_rirs=n_rirs)
+
+
+def _t_janelas(arg):
+    k, n, semente, cp, cn, n_rirs = arg
+    aum = _aumento(semente, n_rirs)
+    return montar_janelas(_fatia(_G["vozes"], k, n), aum, aum.rng, cp, cn, Features(1))
+
+
+def _t_fluxo_neg(arg):
+    semente, horas, n_rirs = arg
+    aum = _aumento(semente, n_rirs)
+    return fluxo_negativo(_G["vozes"], aum, aum.rng, Features(1), horas)
+
+
+def _t_fluxo_pos(arg):
+    k, n, semente, n_rirs = arg
+    aum = _aumento(semente, n_rirs)
+    return fluxo_positivo(_fatia(_G["vozes"], k, n), _G["vozes"], aum, aum.rng, Features(1))
+
+
+def _mapa(func, args_list, procs):
+    ctx = _contexto(procs)
+    if ctx is None:
+        return [func(a) for a in args_list]
+    with ctx.Pool(min(procs, len(args_list))) as pool:
+        return pool.map(func, args_list, chunksize=1)
+
+
+def _juntar_fluxos(partes):
+    """Junta fluxos calculados em pedaços, deixando um vão de 1000 pedaços de 80 ms entre eles."""
+    es, chs, base, horas, marcas = [], [], 0, 0.0, []
+    for p in partes:
+        e, ch = p[0], p[1]
+        es.append(e)
+        chs.append(ch + base)
+        if len(p) > 3 and p[3] is not None:
+            marcas.append(p[3] + base * 1280)
+        horas += p[2]
+        base += int(ch.max()) + 1000
+    return np.concatenate(es), np.concatenate(chs), horas, (np.concatenate(marcas) if marcas else None)
+
+
 def gerar_features(args):
-    feats = Features(args.threads)
-    for split, (cp, cn) in {"treino": (args.copias_pos, args.copias_neg), "val": (2, 1), "teste": (2, 1)}.items():
-        extra = {"treino": "fluxo_neg_treino.npz", "val": "fluxo_neg_val.npz", "teste": "fluxo_pos_teste.npz"}[split]
-        pronto = (DADOS / f"feat_{split}.npz").exists() and (DADOS / extra).exists()
-        if pronto and not args.refazer:
-            log(f"{split}: já calculado (use --refazer para calcular de novo)")
+    splits = {"treino": (args.copias_pos, args.copias_neg), "val": (2, 1), "teste": (2, 1), "teste_neural": (2, 1)}
+    for split, (cp, cn) in splits.items():
+        if not (DADOS / f"vozes_{split}.pkl").exists():
+            if split != "teste_neural":
+                log(f"{split}: sem vozes (rode a etapa `vozes` antes)")
             continue
-        with open(DADOS / f"vozes_{split}.pkl", "rb") as fh:
-            vozes = pickle.load(fh)
-        rng = np.random.default_rng(args.seed + {"treino": 0, "val": 1, "teste": 2}[split])
-        ruidos = fazer_ruidos(rng, vozes["fra"], segundos=400 if split == "treino" else 200)
-        aum = Aumento(rng, ruidos, n_rirs=150 if split == "treino" else 40)
+        suf = "" if split != "teste_neural" else "_neural"
+        base_split = "teste" if split.startswith("teste") else split
+        extras = {"treino": ["fluxo_neg_treino.npz"], "val": ["fluxo_neg_val.npz"],
+                  "teste": ["fluxo_neg_teste.npz", "fluxo_pos_teste.npz"]}[base_split]
+        extras = [e.replace(".npz", f"{suf}.npz") for e in extras]
+        feat = DADOS / f"feat_{base_split}{suf}.npz"
+        refazer = args.refazer_teste if split.startswith("teste") else args.refazer
+        velho = feat.exists() and feat.stat().st_mtime < (DADOS / f"vozes_{split}.pkl").stat().st_mtime
+        if velho:
+            log(f"{split}: as vozes mudaram depois das features: calculando de novo")
+        if feat.exists() and all((DADOS / e).exists() for e in extras) and not refazer and not velho:
+            log(f"{split}: já calculado (use --refazer{'-teste' if split.startswith('teste') else ''} para calcular de novo)")
+            continue
+        vozes = carregar_vozes(split)
         if split == "treino" and args.gravacoes:
-            juntar_gravacoes(vozes, args.gravacoes, rng)
-        if (DADOS / f"feat_{split}.npz").exists() and not args.refazer:
-            # o rng segue o mesmo caminho só se as janelas forem montadas de novo; os fluxos usam vozes diferentes
-            log(f"{split}: janelas já calculadas")
-        else:
-            log(f"{split}: montando janelas e calculando embeddings…")
-            E, y = montar_janelas(vozes, aum, rng, cp, cn, feats)
-            log(f"{split}: {len(E)} janelas ({int(y.sum())} com Kora)")
-            np.savez_compressed(DADOS / f"feat_{split}.npz", X=E, y=y)
-            del E, y
-        if split == "teste":
-            # fluxos longos para medir falsos disparos por hora e acerto ao vivo
-            fluxos_de_teste(vozes, aum, rng, feats)
-        elif not (DADOS / extra).exists() or args.refazer:
-            horas = args.horas_neg if split == "treino" else 0.5
-            log(f"{split}: {horas} h de fala sem Kora (negativos tirados de 80 em 80 ms)…")
-            e, ch, h = fluxo_negativo(vozes, aum, rng, feats, horas)
-            np.savez_compressed(DADOS / extra, E=e, ch=ch, horas=h)
-        log(f"{split}: ok")
-        del vozes, aum, ruidos
+            juntar_gravacoes(vozes, args.gravacoes)
+        s0 = args.seed * 1000 + SEMENTE_SPLIT[split]
+        rng = np.random.default_rng(s0)
+        _G["vozes"] = vozes
+        _G["ruidos"] = fazer_ruidos(rng, vozes["fra"], segundos=400 if split == "treino" else 200)
+        n_rirs = 150 if split == "treino" else 40
+        n = max(1, args.procs)
+        t0 = time.time()
+        log(f"{split}: montando janelas e calculando embeddings ({n} processo(s))…")
+        partes = _mapa(_t_janelas, [(k, n, s0 + 10 + k, cp, cn, n_rirs) for k in range(n)], n)
+        E = np.concatenate([p[0] for p in partes])
+        y = np.concatenate([p[1] for p in partes])
+        log(f"{split}: {len(E)} janelas ({int(y.sum())} com Kora) em {time.time() - t0:.0f} s")
+        np.savez_compressed(feat, X=E, y=y)
+        del E, y, partes
+        horas = {"treino": args.horas_neg, "val": 0.5}.get(base_split, 1.0)
+        log(f"{split}: {horas} h de fala sem Kora…")
+        partes = _mapa(_t_fluxo_neg, [(s0 + 20 + k, horas / n, n_rirs) for k in range(n)], n)
+        e, ch, h, _ = _juntar_fluxos(partes)
+        np.savez_compressed(DADOS / extras[0], E=e, ch=ch, horas=h)
+        del partes, e, ch
+        if base_split == "teste":
+            log(f"{split}: fluxo com 'Kora' no meio da conversa…")
+            partes = _mapa(_t_fluxo_pos, [(k, n, s0 + 30 + k, n_rirs) for k in range(n)], n)
+            e, ch, _h, marcas = _juntar_fluxos(partes)
+            np.savez_compressed(DADOS / extras[1], E=e, ch=ch, marcas=marcas)
+        log(f"{split}: ok ({time.time() - t0:.0f} s)")
+        _G.clear()
+        del vozes
 
 
-def juntar_gravacoes(vozes, pasta, rng):
+def juntar_gravacoes(vozes, pasta):
     """Gravações suas e da família: <pasta>/<pessoa>/kora/*.wav e <pasta>/<pessoa>/outras/*.wav.
     Cada "Kora" gravado conta como várias vozes sintéticas (é o dado mais valioso)."""
     n_pos = n_neg = 0
@@ -576,6 +728,7 @@ def juntar_gravacoes(vozes, pasta, rng):
         x = aparar(ler_wav(f), -35)
         if 0.2 * SR < len(x) < 1.8 * SR:
             vozes["pos"].extend([x] * 8)
+            vozes["pos_fim"].extend([-1] * 8)
             n_pos += 1
     for f in sorted(glob.glob(os.path.join(pasta, "*", "outras", "*.wav"))):
         x = aparar(ler_wav(f), -35)
@@ -612,32 +765,31 @@ def fluxo_negativo(vozes, aum, rng, feats, horas: float, pedaco_h: float = 0.25)
     return np.concatenate(es), np.concatenate(chs), total_s / 3600
 
 
-def fluxos_de_teste(vozes, aum, rng, feats):
-    """Fluxo 1: muita fala comum + parecidas, sem nenhum "Kora" (falsos disparos por hora).
-    Fluxo 2: "Kora" no meio de pausas, conversa e ruído (acerto ao vivo, com hora de cada Kora)."""
-    falas = vozes["fra"] + vozes["par"]
-    e, ch, horas = fluxo_negativo(vozes, aum, rng, feats, 1.0)   # 1 hora sem "Kora"
-    np.savez_compressed(DADOS / "fluxo_neg_teste.npz", E=e, ch=ch, horas=horas)
-
+def fluxo_positivo(vozes, todas, aum, rng, feats):
+    """Fluxo de teste: cada "Kora" (2 vezes cada) no meio de pausas, conversa e ruído, às vezes com um
+    comando depois. Devolve embeddings, pedaços, 0 horas e onde está cada "Kora" (amostra de início e fim)."""
+    falas = todas["fra"] + todas["par"]
+    cmds = todas["cmd"]
     partes, marcas, pos = [], [], 0
-    cmds = vozes["cmd"]
-    for fala in vozes["pos"]:
+    for fala, fk in zip(vozes["pos"], vozes["pos_fim"]):
         for _ in range(2):
             pre = np.zeros(int(rng.uniform(1.0, 3.0) * SR), np.float32)
             if rng.random() < 0.4:  # alguém falando antes
                 o = normalizar(falas[rng.integers(len(falas))]) * rng.uniform(0.3, 1)
                 pre = np.concatenate([o, np.zeros(int(rng.uniform(0.2, 1.0) * SR), np.float32)])
-            f = normalizar(aum.sala(aum.falante(fala) if rng.random() < 0.7 else fala))
+            g = aum.falante(fala) if rng.random() < 0.7 else fala
+            fim_k = int(fk * len(g) / max(1, len(fala))) if fk >= 0 else len(g)
+            f = normalizar(aum.sala(g))
             depois = np.concatenate([np.zeros(int(rng.uniform(0.03, 0.3) * SR), np.float32), normalizar(cmds[rng.integers(len(cmds))])]) \
-                if rng.random() < 0.5 else np.zeros(0, np.float32)
+                if (fk < 0 and rng.random() < 0.5) else np.zeros(0, np.float32)
             bloco = np.concatenate([pre, f, depois, np.zeros(int(1.5 * SR), np.float32)])
             bloco = aum.nivel(aum.misturar(aum.mic(bloco)))
-            marcas.append((pos + len(pre), pos + len(pre) + len(f)))
+            marcas.append((pos + len(pre), pos + len(pre) + fim_k))
             partes.append(bloco)
             pos += len(bloco)
     s = np.concatenate(partes)
     e, ch = feats.fluxo(s)
-    np.savez_compressed(DADOS / "fluxo_pos_teste.npz", E=e.astype(np.float16), ch=ch, marcas=np.array(marcas))
+    return e.astype(np.float16), ch, 0.0, np.array(marcas, np.int64)
 
 
 # ============================================================================ classificador (numpy puro)
@@ -723,6 +875,37 @@ class MLP:
 
 
 def treinar(args):
+    """Treina --comissao modelos com sementes diferentes e junta num só (a média das notas deles):
+    erra menos que um sozinho e continua sendo o mesmo tipo de rede."""
+    junto = []      # --junto-com velho.onnx:0.4 (lido antes de treinar: pode ser o próprio --saida)
+    for item in args.junto_com or []:
+        arq, _, peso = item.rpartition(":")
+        junto.append((Path(arq).read_bytes(), float(peso)))
+    if args.comissao <= 1 and not junto:
+        return _treinar_um(args, args.seed, Path(args.saida))
+    from juntar_modelos import juntar
+    saida = Path(args.saida)
+    partes = []
+    for k in range(args.comissao):
+        p = DADOS / f"comissao_{k}.onnx"
+        log(f"modelo {k + 1} de {args.comissao}")
+        _treinar_um(args, args.seed + k, p)
+        partes.append(p)
+    pesos = [1.0] * len(partes)
+    if junto:
+        resto = 1.0 - sum(w for _, w in junto)
+        pesos = [resto / len(partes)] * len(partes)
+        for i, (dados, w) in enumerate(junto):
+            p = DADOS / f"junto_{i}.onnx"
+            p.write_bytes(dados)
+            partes.append(p)
+            pesos.append(w)
+    saida.parent.mkdir(parents=True, exist_ok=True)
+    juntar(saida, partes, pesos)
+    log(f"{len(partes)} modelos juntados em {saida} ({saida.stat().st_size // 1024} KB)")
+
+
+def _treinar_um(args, semente: int, saida: Path):
     tr = np.load(DADOS / "feat_treino.npz")
     va = np.load(DADOS / "feat_val.npz")
     Xt, yt = tr["X"].reshape(len(tr["X"]), -1).astype(np.float32), tr["y"].astype(np.float32)
@@ -740,8 +923,8 @@ def treinar(args):
     vneg = np.load(DADOS / "fluxo_neg_val.npz") if (DADOS / "fluxo_neg_val.npz").exists() else None
     Xvs = janelas_do_fluxo(vneg["E"], 1) if vneg is not None else None
     log(f"treino {len(Xt)} ({int(yt.sum())} Kora) · val {len(Xv)} ({int(yv.sum())} Kora)")
-    rng = np.random.default_rng(args.seed)
-    net = MLP(rng)
+    rng = np.random.default_rng(semente)
+    net = MLP(rng, h=args.oculta)
     net.mu, net.sd = Xt.mean(0), Xt.std(0) + 1e-3
     peso_neg = args.peso_neg * yt.sum() / max(1, (1 - yt).sum())
     w = np.where(yt == 1, 1.0, peso_neg).astype(np.float32)
@@ -752,29 +935,43 @@ def treinar(args):
         perdas = []
         for i in range(0, len(ordem), args.lote):
             b = ordem[i: i + args.lote]
-            perdas.append(net.passo(Xt[b], yt[b], w[b], lr, args.dropout, rng))
+            xb = Xt[b]
+            if args.ruido_emb:   # um pouco de ruído nos embeddings: decora menos as vozes do treino
+                xb = xb + rng.standard_normal(xb.shape, dtype=np.float32) * (args.ruido_emb * net.sd)
+            perdas.append(net.passo(xb, yt[b], w[b], lr, args.dropout, rng))
         # hard negatives: depois de umas épocas, negativas que o modelo erra pesam mais
         if ep >= 3 and not args.sem_dificeis:
             pt = net.prever(Xt)
-            w = np.where(yt == 1, 1.0, peso_neg * (1 + 4 * (pt > 0.3))).astype(np.float32)
+            w = np.where(yt == 1, 1.0, peso_neg * (1 + args.peso_dificeis * (pt > 0.3))).astype(np.float32)
         pv = net.prever(Xv)
         rec = (pv[yv == 1] >= 0.5).mean()
+        rec7 = (pv[yv == 1] >= 0.7).mean()
         fa = (pv[yv == 0] >= 0.5).mean()
         if Xvs is not None:   # falsos disparos por hora num fluxo contínuo sem "Kora" (vozes de validação)
-            fph = len(detectar(net.prever(Xvs), 0.5, 1)) / float(vneg["horas"])
-            nota = rec - fph / 100
+            sv = net.prever(Xvs)
+            fph = len(detectar(sv, 0.5, 1)) / float(vneg["horas"])
+            fph7 = len(detectar(sv, 0.7, 1)) / float(vneg["horas"])
+            # nota sem depender do limiar: o maior acerto possível com no máximo 20 e 60 falsos por hora
+            # (o limiar de cada sensibilidade é escolhido depois, pela curva)
+            nota = 0.0
+            for teto in (20, 60):
+                melhor_ac = 0.0
+                for lim in (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 0.97):
+                    if len(detectar(sv, lim, 1)) / float(vneg["horas"]) <= teto:
+                        melhor_ac = max(melhor_ac, float((pv[yv == 1] >= lim).mean()))
+                nota += melhor_ac / 2
         else:
-            fph = float("nan")
+            fph = fph7 = float("nan")
             nota = rec - 10 * fa
-        log(f"época {ep + 1:2d} perda {np.mean(perdas):.4f} · val: acerto {rec:.3f} falso {fa:.4f} · {fph:.0f} falsos/h")
+        log(f"época {ep + 1:2d} perda {np.mean(perdas):.4f} · val: acerto {rec:.3f}/{rec7:.3f} (0,5/0,7) falso {fa:.4f}"
+            f" · {fph:.0f}/{fph7:.0f} falsos/h · nota {nota:.3f}")
         if nota > melhor:
             melhor, melhor_p, sem_melhora = nota, {k: v.copy() for k, v in net.p.items()}, 0
         else:
             sem_melhora += 1
-            if sem_melhora >= 8:
+            if sem_melhora >= args.paciencia:
                 break
     net.p = melhor_p
-    saida = Path(args.saida)
     saida.parent.mkdir(parents=True, exist_ok=True)
     net.exportar(saida)
     # confere que o ONNX dá o mesmo que o numpy
@@ -800,46 +997,72 @@ def detectar(scores, limiar, seguidos=1, espera=25):
     return disparos
 
 
-def avaliar(args):
-    s = ort.InferenceSession(str(args.saida))
+def _medir(sess, suf: str, grade=None) -> dict | None:
+    """Mede um modelo num conjunto de teste (suf "" = espeak/MBROLA, "_neural" = Kokoro/Piper)."""
+    if not all((DADOS / f).exists() for f in (f"feat_teste{suf}.npz", f"fluxo_neg_teste{suf}.npz", f"fluxo_pos_teste{suf}.npz")):
+        return None
 
     def pontuar(E):
         E = E.astype(np.float32)
         jan = np.lib.stride_tricks.sliding_window_view(E, (N_EMB, 96))[:, 0]
-        return np.concatenate([s.run(None, {"input": jan[i: i + 4096]})[0][:, 0] for i in range(0, len(jan), 4096)])
+        return np.concatenate([sess.run(None, {"input": jan[i: i + 4096]})[0][:, 0] for i in range(0, len(jan), 4096)])
 
-    te = np.load(DADOS / "feat_teste.npz")
-    pj = s.run(None, {"input": te["X"].astype(np.float32)})[0][:, 0]
-    neg = np.load(DADOS / "fluxo_neg_teste.npz")
-    pos = np.load(DADOS / "fluxo_pos_teste.npz")
+    te = np.load(DADOS / f"feat_teste{suf}.npz")
+    pj = np.concatenate([sess.run(None, {"input": te["X"][i: i + 4096].astype(np.float32)})[0][:, 0]
+                         for i in range(0, len(te["X"]), 4096)])
+    neg = np.load(DADOS / f"fluxo_neg_teste{suf}.npz")
+    pos = np.load(DADOS / f"fluxo_pos_teste{suf}.npz")
     sn, sp = pontuar(neg["E"]), pontuar(pos["E"])
     chp = pos["ch"][N_EMB - 1:]
     horas = float(neg["horas"])
     marcas = pos["marcas"]
+    y = te["y"]
     res = {"horas_sem_kora": round(horas, 2), "kora_no_fluxo": int(len(marcas)), "limiares": {}}
-    for lim, seg in [(l, k) for k in (1, 2) for l in (0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)]:
+    grade = grade or (0.2, 0.3, 0.4, 0.42, 0.45, 0.5, 0.55, 0.6, 0.62, 0.65, 0.67, 0.7, 0.72, 0.75, 0.8, 0.85, 0.88, 0.9, 0.93, 0.95, 0.97)
+    for lim, seg in [(l, k) for k in (1, 2) for l in grade]:
         fp = len(detectar(sn, lim, seg)) / horas
         d = detectar(sp, lim, seg)
         t = (chp[d] * 1280 - 480).astype(np.int64)     # amostra em que cada disparo saiu
-        acertos = sum(any(a <= x <= b + int(1.0 * SR) for x in t) for a, b in marcas)
-        falsos_pos = sum(not any(a <= x <= b + int(1.0 * SR) for a, b in marcas) for x in t)
-        y = te["y"]
+        ini, fim = marcas[:, 0], marcas[:, 1] + int(1.0 * SR)
+        k = np.searchsorted(ini, t, side="right") - 1    # o "Kora" que começou antes de cada disparo
+        dentro = (k >= 0) & (t <= fim[np.clip(k, 0, None)])
+        acertos = len(set(k[dentro].tolist()))
         res["limiares"][f"{lim} x{seg}"] = {
             "acerto_ao_vivo": round(acertos / len(marcas), 3),
             "falsos_por_hora": round(fp, 2),
-            "falsos_no_fluxo_com_kora": int(falsos_pos),
+            "falsos_no_fluxo_com_kora": int((~dentro).sum()),
             "janelas_acerto": round(float((pj[y == 1] >= lim).mean()), 3),
             "janelas_falso": round(float((pj[y == 0] >= lim).mean()), 4),
         }
+    return res
+
+
+def avaliar(args):
+    """Mede o modelo (--saida) nos dois conjuntos de teste e grava <modelo>.avaliacao.json.
+    No topo fica o teste espeak/MBROLA (compara com os números antigos); em "neural", o teste com
+    vozes Kokoro e Piper que o treino nunca ouviu."""
+    s = ort.InferenceSession(str(args.saida), providers=["CPUExecutionProvider"])
+    res = _medir(s, "") or {}
+    neural = _medir(s, "_neural")
+    if neural:
+        res["neural"] = neural
+    if not res:
+        raise SystemExit("sem conjunto de teste: rode as etapas `vozes` e `features` antes")
     for wav in args.wavs or []:
         x = ler_wav(wav)
         e, ch = Features().fluxo(np.concatenate([np.zeros(SR, np.float32), x, np.zeros(SR, np.float32)]))
-        sc = pontuar(e)
+        jan = np.lib.stride_tricks.sliding_window_view(e.astype(np.float32), (N_EMB, 96))[:, 0]
+        sc = s.run(None, {"input": jan})[0][:, 0]
         i = int(np.argmax(sc))
         res.setdefault("arquivos", {})[Path(wav).name] = {"maior_score": round(float(sc.max()), 3),
                                                           "em_s": round(float((ch[N_EMB - 1:][i] * 1280 - 480) / SR - 1), 2)}
-    print(json.dumps(res, indent=1, ensure_ascii=False))
-    (Path(args.saida).with_suffix(".avaliacao.json")).write_text(json.dumps(res, indent=1, ensure_ascii=False))
+    print(json.dumps({k: v for k, v in res.items()}, indent=1, ensure_ascii=False)[:3000])
+    for nome, r in (("espeak/MBROLA", res if "limiares" in res else None), ("neural", res.get("neural"))):
+        if r:
+            log(f"{nome}: " + " · ".join(f"{k}: {r['limiares'][k]['acerto_ao_vivo']:.0%} e {r['limiares'][k]['falsos_por_hora']:.0f}/h"
+                                       for k in ("0.5 x1", "0.7 x1", "0.9 x1")))
+    destino = Path(args.avaliacao) if args.avaliacao else Path(args.saida).with_suffix(".avaliacao.json")
+    destino.write_text(json.dumps(res, indent=1, ensure_ascii=False))
 
 
 def notas(args):
@@ -863,31 +1086,48 @@ def notas(args):
 
 # ============================================================================ CLI
 def main():
+    global DADOS
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("etapa", choices=["vozes", "features", "treinar", "avaliar", "tudo", "notas"])
     ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--n-pos", type=int, default=3000, help="falas 'Kora' sintéticas no treino")
-    ap.add_argument("--n-par", type=int, default=3000, help="palavras parecidas no treino")
-    ap.add_argument("--n-fra", type=int, default=2500, help="frases comuns no treino")
-    ap.add_argument("--copias-pos", type=int, default=4, help="versões aumentadas de cada 'Kora'")
+    ap.add_argument("--n-pos", type=int, default=6000, help="falas 'Kora' sintéticas no treino")
+    ap.add_argument("--n-par", type=int, default=5000, help="palavras parecidas no treino")
+    ap.add_argument("--n-fra", type=int, default=3000, help="frases comuns no treino")
+    ap.add_argument("--copias-pos", type=int, default=3, help="versões aumentadas de cada 'Kora'")
     ap.add_argument("--copias-neg", type=int, default=2)
-    ap.add_argument("--piper", help="pasta com vozes Piper (.onnx + .onnx.json), opcional")
-    ap.add_argument("--piper-frac", type=float, default=0.6, help="fração das falas de treino feitas pelo Piper")
+    ap.add_argument("--vozes", default=str(V.PASTA), help="pasta das vozes neurais (python wakeword/baixar_vozes.py)")
+    ap.add_argument("--frac-kokoro", type=float, default=0.4, help="fração das falas de treino feitas pelo Kokoro")
+    ap.add_argument("--frac-piper", type=float, default=0.3, help="fração das falas de treino feitas pelo Piper")
+    ap.add_argument("--extra-espeak", type=int, default=4000, help="'Kora' a mais só do espeak no treino (é rápido)")
+    ap.add_argument("--frac-frase", type=float, default=0.3, help="fração dos 'Kora' ditos junto com um comando")
+    ap.add_argument("--procs", type=int, default=max(1, min(3, (os.cpu_count() or 2) - 1)),
+                    help="processos em paralelo (no Mac, só a síntese das vozes roda em paralelo)")
+    ap.add_argument("--acrescentar", action="store_true",
+                    help="etapa vozes: junta mais falas ao treino que já existe em vez de gerar de novo")
+    ap.add_argument("--refazer-teste", action="store_true", help="gera de novo os conjuntos de teste (normalmente fixos)")
+    ap.add_argument("--avaliacao", help="onde gravar a avaliação (padrão: ao lado do modelo)")
     ap.add_argument("--gravacoes", help="pasta com gravações reais (<pessoa>/kora/*.wav, <pessoa>/outras/*.wav)")
-    ap.add_argument("--epocas", type=int, default=40)
+    ap.add_argument("--epocas", type=int, default=60)
     ap.add_argument("--lote", type=int, default=512)
+    ap.add_argument("--junto-com", nargs="*", metavar="ARQ:PESO",
+                    help="mistura modelos prontos na comissão, ex. o anterior: --junto-com antigo.onnx:0.4")
+    ap.add_argument("--comissao", type=int, default=3, help="quantos modelos treinar e juntar num só")
+    ap.add_argument("--oculta", type=int, default=192, help="tamanho das camadas do classificador")
     ap.add_argument("--lr", type=float, default=1e-3)
-    ap.add_argument("--dropout", type=float, default=0.3)
+    ap.add_argument("--dropout", type=float, default=0.4)
     ap.add_argument("--peso-neg", type=float, default=3.0, help="quanto um falso disparo pesa mais que perder um Kora")
+    ap.add_argument("--peso-dificeis", type=float, default=4.0, help="quanto a mais pesam as negativas que o modelo erra")
+    ap.add_argument("--ruido-emb", type=float, default=0.3, help="ruído nos embeddings durante o treino (fração do desvio)")
+    ap.add_argument("--paciencia", type=int, default=15, help="épocas sem melhorar na validação antes de parar")
     ap.add_argument("--sem-dificeis", action="store_true", help="não reforça as negativas que o modelo erra (decora menos as vozes do treino)")
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--refazer", action="store_true", help="calcula de novo as features que já existem")
-    ap.add_argument("--horas-neg", type=float, default=4.0, help="horas de fala sem Kora para negativos de treino")
+    ap.add_argument("--horas-neg", type=float, default=6.0, help="horas de fala sem Kora para negativos de treino")
     ap.add_argument("--saida", default=str(AQUI.parent / "static" / "device" / "models" / "kora.onnx"))
     ap.add_argument("--wavs", nargs="*", help="arquivos extras para testar (ex.: tests/fixtures/*.wav)")
+    ap.add_argument("--dados", default=str(DADOS), help="pasta dos dados intermediários (fora do git)")
     args = ap.parse_args()
-    if shutil.which("espeak-ng") is None and args.etapa in ("vozes", "tudo"):
-        raise SystemExit("precisa do espeak-ng (Mac: brew install espeak-ng; Linux: apt install espeak-ng mbrola mbrola-br1 mbrola-br3 mbrola-br4)")
+    DADOS = Path(args.dados)
     t0 = time.time()
     if args.etapa in ("vozes", "tudo"):
         gerar_vozes(args)

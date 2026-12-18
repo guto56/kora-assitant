@@ -13,6 +13,8 @@ GRAFIAS = ["Kóra"] * 6 + ["Córa"] * 3 + ["Kôra"] * 2 + ["Kora"] * 2
 GRAFIAS_EN = ["Kora", "Cora", "Korra"]
 
 CHAMADAS = ["{k}", "{k}", "{k}", "{k}.", "{k}?", "{k}!", "{k},", "ei {k}", "oi {k}", "ok {k}", "ô {k}", "ei, {k}"]
+# "Kora" falado com um comando logo depois (a mesma voz fala os dois): entonação de quem vai continuar.
+CHAMADAS_FRASE = ["{k},", "{k},", "{k},", "{k}", "ei {k},", "oi {k},", "ok {k},"]
 
 PARECIDAS = [
     "agora", "hora", "horas", "cara", "cola", "Laura", "Clara", "Carla", "Dora", "Nora", "fora", "bora", "ora",
@@ -25,6 +27,7 @@ PARECIDAS = [
     "agora sim", "agora não", "que hora", "que horas", "uma hora", "cara legal", "olha a hora", "vamos embora",
     "embora", "senhora", "demora", "melhora", "chora", "namora", "explora", "decora", "devora", "colabora",
     "sabe a hora", "a cara dela", "toca aí", "calma", "carga", "corta", "porta", "volta", "conta", "costa",
+    "coração", "Korea", "o cara", "a gola", "cobra", "Kombi", "Coca-Cola", "Corá", "colorau",
 ]
 # "Cora" aparece acima porque o sintetizador, sem acento, às vezes fala "Côra" fechado e curto.
 # Essa linha sai das negativas: soa igual a "Kora" e confundiria o modelo.

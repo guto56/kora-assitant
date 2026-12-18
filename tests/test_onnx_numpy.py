@@ -36,7 +36,7 @@ def ok(c, msg):
 
 # 1. notas das falas de referência (valores do onnxruntime: wakeword/README.md e kora.avaliacao.json)
 feats = A.Features()
-esperado = {"so-kora.wav": 0.935, "fala-kora.wav": 0.953}
+esperado = {"so-kora.wav": 0.926, "fala-kora.wav": 0.942}
 for f in A.FIXTURES:
     s = float(A.pontuar(A.BASE, A.janelas(feats, A.ler_wav(f))[0]).max())
     ok(abs(s - esperado[f.name]) < 0.005, f"{f.name}: nota {s:.3f} (esperado {esperado[f.name]})")

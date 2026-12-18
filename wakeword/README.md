@@ -24,50 +24,108 @@ Só o `kora.onnx` é treinado aqui. Treinar é ensinar a diferença entre "Kora"
 
 ## De onde vêm as vozes
 
-Tudo sintético, gerado no seu computador, nada baixado:
+Tudo sintético, gerado no seu computador. As vozes neurais são baixadas uma vez (arquivos abertos do
+GitHub, sem conta) por `python wakeword/baixar_vozes.py` para `wakeword/dados/vozes/` (fora do git):
 
-- **espeak-ng** em português (BR e PT), espanhol e inglês, com ~100 variações de voz
-- **MBROLA** br1 a br4, se estiver instalado (soa mais natural que o espeak)
+- **Kokoro** (Apache-2.0): 54 vozes prontas. Cada fala usa uma **mistura aleatória de 1 a 3 delas**,
+  o que dá um "falante" novo a cada fala, sempre com a pronúncia do português do Brasil (às vezes com
+  pronúncia de inglês ou espanhol, para ter sotaque) e velocidade variada.
+- **Piper**: 9 vozes de várias línguas falando "Kora" com os fonemas do português, o que dá sotaques
+  diferentes. 8 entram no treino (português, inglês com 904 falantes, holandês, polonês, alemão, espanhol,
+  catalão, inglês britânico) e a francesa fica guardada só para o teste.
+- **espeak-ng** e **MBROLA** br1 a br4, se estiverem instalados (opcional; ~100 variações de voz).
 - cada fala passa por mudança de tom, velocidade e "tamanho de garganta", eco de sala de vários tamanhos,
   ruído (ventilador, TV, conversa de fundo, música, chiado), filtro de microfone e volume variado
-- negativos: palavras parecidas com "Kora", frases comuns e comandos, "Ko…" cortado, só ruído
+- positivos: "Kora" sozinho, com pontuação diferente (pergunta, chamado), "ei Kora" e "Kora, que horas são"
+  dito de uma vez pela mesma voz
+- negativos: palavras parecidas com "Kora" (agora, cara, hora, coral, Laura, Dora, corra, coração, Korea,
+  cola, gola, bora, "o cara", "agora não"…), frases comuns e comandos, "Ko…" cortado, só ruído
 
-As vozes de teste (14 variações do espeak + MBROLA br4) **nunca** entram no treino, então os números
-abaixo medem vozes que o modelo não conhece. Mas são vozes sintéticas: com gente de verdade o resultado
-muda (normalmente para pior no começo). Por isso a página `/gravar`.
+Licença de cada voz: [LICENCAS-VOZES.md](LICENCAS-VOZES.md).
+
+**Dois conjuntos de teste, com vozes que nunca entram no treino:**
+- **espeak/MBROLA:** 14 variações do espeak-ng e a voz MBROLA br4 (o mesmo teste de antes, para comparar);
+- **neural:** misturas do Kokoro feitas só com 9 vozes reservadas (pm_santa, ef_dora, im_nicola, bf_emma,
+  am_michael, af_sky, hf_beta, jm_kumo, zf_xiaoyi), a voz Piper fr-siwis inteira e os falantes 800 a 903
+  da LibriTTS.
+
+Os dois têm tamanho fixo e são gerados uma vez só, para todo modelo ser medido nas mesmas falas.
+Mas são vozes sintéticas: com gente de verdade o resultado muda. Por isso a página `/gravar`.
 
 ## Números do modelo atual
 
-Medido em vozes **sintéticas** que ficaram fora do treino (14 variantes do espeak-ng e a voz MBROLA br4), não em vozes reais. Ainda não há medição com gente de verdade.
+Medido em vozes **sintéticas** que ficaram fora do treino, não em vozes reais. Ainda não há medição com
+gente de verdade.
 
-- **Acerto ao vivo:** de 2000 "Kora" ditos no meio de um fluxo contínuo de fala, quantos dispararam.
-- **Falsos por hora:** disparos em 1 h de fala sem "Kora". Metade dessa fala são palavras parecidas (agora, cara, hora, Laura, coral…), então é bem mais difícil do que uma casa normal e o número real deve ser menor.
+- **Acerto ao vivo:** de ~2000 "Kora" ditos no meio de um fluxo contínuo de fala, quantos dispararam.
+- **Falsos por hora:** disparos em 1 h de fala sem "Kora". Metade dessa fala são palavras parecidas
+  (agora, cara, hora, Laura, coral…), então é bem mais difícil do que uma casa normal e o número real
+  deve ser menor. Com 1 h de teste, uma diferença de 1 ou 2 falsos por hora é sorte, não diferença real.
 
-| sensibilidade | limiar | acerto ao vivo | falsos por hora |
-|---|---|---|---|
-| baixa | 0.9 x1 | 28% | 4 |
-| média (padrão) | 0.7 x1 | 50% | 36 |
-| alta | 0.5 x1 | 64% | 90 |
+O modelo de agora (dezembro de 2026) é uma mistura: 40% do modelo anterior e 60% de três modelos novos
+treinados com as vozes Kokoro e Piper. Sozinhos, os novos eram bem melhores nas vozes neurais e um pouco
+piores nas do espeak; juntos, ficam iguais ou melhores nos dois testes. Os limiares mudaram um pouco
+para cada sensibilidade pegar mais "Kora" sem disparar mais à toa:
 
-Outros pontos da curva estão em `static/device/models/kora.avaliacao.json`. Em duas falas de voz neural (os arquivos de `tests/fixtures/`) o modelo dá nota 0.93 e 0.95, bem acima do limiar.
+| sensibilidade | antes: limiar · espeak · neurais | agora: limiar · espeak · neurais |
+|---|---|---|
+| baixa | 0.9 · 30%, 6/h · 16%, 9/h | 0.88 · 33%, 6/h · 24%, 8/h |
+| média (padrão) | 0.7 · 51%, 32/h · 35%, 42/h | 0.67 · 50%, 30/h · 42%, 42/h |
+| alta | 0.5 · 65%, 88/h · 51%, 110/h | 0.42 · 66%, 86/h · 62%, 106/h |
 
-O modelo é fraco ainda: o espeak tem pouca variedade de vozes e o modelo aprende as vozes do treino mais do que a palavra. O que mais melhora é gravar a sua voz e a da família em `/gravar` e treinar de novo com `--gravacoes`. Os falsos disparos são barrados pela checagem na nuvem: se a transcrição não começa com "Kora", a caixinha não responde, mas cada falso disparo gasta uma transcrição.
+(cada célula: acerto ao vivo, falsos por hora; todos com 1 pedaço de 80 ms acima do limiar). Na média, o
+espeak ficou igual (50% contra 51%, diferença de 8 "Kora" em 2000) com 2 falsos a menos por hora, e as
+vozes neurais subiram de 35% para 42% com os mesmos falsos. Somando os dois testes (4000 "Kora"):
+46% contra 43%, com 72 falsos em 2 h contra 74.
+
+Outros pontos da curva estão em `static/device/models/kora.avaliacao.json` (no topo o teste espeak, em
+`neural` o das vozes Kokoro/Piper). Nas duas falas de voz neural de `tests/fixtures/` o modelo dá nota
+0.93 e 0.94 (antes 0.94 e 0.95), acima do limiar mais alto (0.88).
+
+O modelo ainda é fraco: são vozes sintéticas, e o modelo aprende as vozes do treino mais do que a palavra.
+O que mais melhora é gravar a sua voz e a da família em `/gravar` e treinar de novo com `--gravacoes`.
+Os falsos disparos são barrados pela checagem na nuvem: se a transcrição não começa com "Kora", a
+caixinha não responde, mas cada falso disparo gasta uma transcrição.
 
 ## Treinar de novo no Mac
 
+Não precisa de Homebrew: o Kokoro e o Piper vêm do pip, e as vozes são baixadas por um script.
+
 ```bash
-brew install espeak-ng
 cd kora-assitant
 python3 -m venv .venv-ww && source .venv-ww/bin/activate
 pip install -r wakeword/requirements.txt
-python wakeword/kora_ww.py tudo --n-pos 5000 --n-par 5000 --n-fra 4000 --epocas 60
+python wakeword/baixar_vozes.py          # uma vez: ~600 MB em wakeword/dados/vozes/
+python wakeword/kora_ww.py tudo
 ```
 
-Demora uns 30 a 60 minutos e usa uns 10 GB de memória. No fim ele grava `static/device/models/kora.onnx`
-e `kora.avaliacao.json` (os números). Recarregue a página da Kora e pronto.
+O `tudo` faz as quatro etapas com os valores usados no modelo atual (vozes, features, treinar uma
+"comissão" de 3 modelos e juntar, avaliar). No fim ele grava `static/device/models/kora.onnx` e
+`kora.avaliacao.json` (os números). Recarregue a página da Kora e pronto. Compare os números novos com
+os de antes (o git guarda o `kora.avaliacao.json` anterior) antes de ficar com o modelo novo.
+
+Para misturar o modelo que já existe, como foi feito no atual, acrescente `--junto-com` com o peso dele
+(o arquivo é lido antes de ser sobrescrito):
+
+```bash
+cp static/device/models/kora.onnx wakeword/dados/kora_anterior.onnx
+python wakeword/kora_ww.py tudo --junto-com wakeword/dados/kora_anterior.onnx:0.4
+```
+
+Ou junte modelos prontos à mão: `python wakeword/juntar_modelos.py novo.onnx a.onnx:0.4 b.onnx:0.6`.
+
+- Precisa de um Python que tenha `onnxruntime` no pip (o 3.12 ou 3.13 servem; no 3.15 pode ainda não ter).
+  O aprendizado com o uso (mais abaixo) não precisa disso: ele roda só com numpy.
+- O **espeak-ng é opcional**. Sem ele o treino usa só Kokoro e Piper e o teste espeak/MBROLA é pulado
+  (só sai o número do teste neural). Com ele (Linux: `apt install espeak-ng mbrola mbrola-br1 mbrola-br3
+  mbrola-br4`), o treino junta mais 4 mil "Kora" do espeak, que são rápidos de gerar.
+- Tempo: o que mais demora é o Kokoro falar (umas 15 mil falas). Aqui, com 3 processos, foram ~1 h de
+  vozes, ~20 min de features e ~15 min de treino. No Mac a síntese também roda em paralelo, mas as
+  features rodam num processo só (mais lento). Memória: uns 6 GB.
 
 Etapas separadas, se quiser refazer só uma parte: `vozes`, `features`, `treinar`, `avaliar`.
-Os dados intermediários ficam em `wakeword/dados/` (fora do git).
+Os dados intermediários ficam em `wakeword/dados/` (fora do git). Os dois conjuntos de teste são gerados
+uma vez só e reaproveitados (use `--refazer-teste` para gerar de novo).
 
 ## Gravar a sua voz e a da família (o que mais melhora)
 
@@ -77,7 +135,7 @@ Os dados intermediários ficam em `wakeword/dados/` (fora do git).
 3. Treine de novo com as gravações:
 
 ```bash
-python wakeword/kora_ww.py tudo --n-pos 5000 --n-par 5000 --n-fra 4000 --epocas 60 --gravacoes wakeword/dados/gravacoes
+python wakeword/kora_ww.py tudo --gravacoes wakeword/dados/gravacoes
 ```
 
 Também dá para gravar em qualquer app e salvar WAV nesta estrutura:
@@ -85,14 +143,6 @@ Também dá para gravar em qualquer app e salvar WAV nesta estrutura:
 `wakeword/dados/gravacoes/<pessoa>/outras/*.wav` (qualquer outra coisa).
 
 Se estiver disparando sozinho com alguma coisa (a TV, um nome), grave essa coisa em `outras` e treine de novo.
-
-## Vozes melhores (opcional)
-
-Com vozes neurais do Piper o modelo fica mais robusto. Baixe vozes `.onnx` + `.onnx.json` do Piper
-(ex.: `pt_BR-faber-medium`, `pt_BR-cadu-medium`, `pt_BR-jeff-medium`, `pt_BR-edresson-low` e,
-para variedade, `en_US-libritts_r-medium`), coloque numa pasta e rode com `--piper <pasta>`
-(precisa de `pip install piper-tts`). Isso não foi testado aqui porque o ambiente de treino não
-tinha acesso a esses downloads.
 
 ## Aprender com o uso (sozinho)
 
@@ -157,5 +207,7 @@ com as mesmas vozes, os mesmos ruídos e as mesmas gravações da família.
 
 - `melspectrogram.onnx` e `embedding_model.onnx`: openWakeWord / Google, Apache-2.0
   (`static/device/models/LICENSE-openwakeword.txt`)
+- Kokoro (Apache-2.0) e as vozes Piper (CC BY, CC BY-SA, CC0, domínio público): detalhes de cada uma em
+  [LICENCAS-VOZES.md](LICENCAS-VOZES.md). Nenhum áudio vai para o git.
 - vozes MBROLA: livres só para uso não comercial. O `kora.onnx` não guarda áudio, mas se um dia
-  for vender o aparelho, treine sem `mbrola` (é só não instalar) ou com Piper e gravações próprias.
+  for vender o aparelho, treine sem `mbrola` (é só não instalar) ou só com Kokoro, Piper e gravações próprias.

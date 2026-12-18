@@ -49,7 +49,7 @@ BASE = MODELOS / "kora.onnx"
 FIXTURES = [RAIZ / "tests" / "fixtures" / "so-kora.wav", RAIZ / "tests" / "fixtures" / "fala-kora.wav"]
 SR = 16000
 N_EMB = 16
-LIMIAR = 0.7           # a sensibilidade "média" da caixinha
+LIMIAR = 0.7           # perto da sensibilidade "média" da caixinha (0.67): um pouco de folga
 POS_CERTOS = {"kora", "perdido"}
 POS_TREINO = {"kora", "perdido", "provavel"}
 

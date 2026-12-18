@@ -30,17 +30,21 @@
   const QUIET_CHUNKS = 12;  // pedaços quietos seguidos para a janela inteira ser silêncio
 
   /* Limiar por sensibilidade e quantos pedaços de 80 ms seguidos precisam passar dele.
-     Vem da avaliação do treino (static/device/models/kora.avaliacao.json), em vozes
-     sintéticas que o modelo nunca ouviu e 1 h de fala sem "Kora" cheia de palavras parecidas:
-       baixa  0.9 x1: pega 28% dos "Kora", ~4 falsos por hora
-       média  0.7 x1: pega 50%, ~36 falsos por hora
-       alta   0.5 x1: pega 64%, ~90 falsos por hora
+     Vem da avaliação do treino (static/device/models/kora.avaliacao.json): 1 h de fala sem "Kora"
+     cheia de palavras parecidas e ~2000 "Kora" no meio de frases, em vozes que o treino nunca ouviu.
+     São dois testes: vozes espeak/MBROLA (robóticas) e vozes neurais Kokoro/Piper (mais naturais).
+                       espeak/MBROLA          neurais
+       baixa  0.88 x1: pega 33%, ~6 falsos/h   pega 24%, ~8 falsos/h
+       média  0.67 x1: pega 50%, ~30 falsos/h  pega 42%, ~42 falsos/h
+       alta   0.42 x1: pega 66%, ~86 falsos/h  pega 62%, ~106 falsos/h
+     (o modelo anterior, com 0.9 / 0.7 / 0.5: 30% e 6/h · 51% e 32/h · 65% e 88/h no espeak e
+     16% e 9/h · 35% e 42/h · 51% e 110/h nas neurais: o novo pega mais sem disparar mais).
      Os falsos disparos são barrados pela checagem na nuvem (a transcrição tem que começar
      com "Kora"), mas cada um gasta uma transcrição. Treine com as suas gravações para melhorar. */
   const SENSITIVITY = {
-    baixa: { threshold: 0.9, consecutive: 1 },
-    media: { threshold: 0.7, consecutive: 1 },
-    alta: { threshold: 0.5, consecutive: 1 },
+    baixa: { threshold: 0.88, consecutive: 1 },
+    media: { threshold: 0.67, consecutive: 1 },
+    alta: { threshold: 0.42, consecutive: 1 },
   };
 
   class WakeModel {
