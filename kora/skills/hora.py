@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from ..text import data_extenso, hora_falada, now
@@ -19,6 +19,10 @@ _HORA = re.compile(r"(^|\b(sabe|me diz|me fala|diz|fala|voce sabe|kora|cora) )(q
                    r"|^(me )?(diz|fala) (as|a) horas?( por favor)?$|^horas?$|^(que|qual) (e )?a hora( agora)?$")
 _DATA = re.compile(r"^(que|qual) (dia|data) (e|eh) hoje$|^(qual )?(a )?data de hoje$|^hoje e (que|qual) dia$|^que dia (e )?hoje$")
 _SEMANA = re.compile(r"^(que|qual) dia da semana (e )?hoje$")
+# "que dia é amanhã?", "que dia foi ontem?", "que dia da semana é amanhã?"
+_OUTRO_DIA = re.compile(r"^(?:que|qual) (dia|data|dia da semana) (?:e|eh|sera|vai ser|foi|era) (depois de amanha|amanha|ontem)$|"
+                        r"^(depois de amanha|amanha|ontem) (?:e|sera|vai ser|foi|era) (?:que|qual) (dia|data|dia da semana)$")
+_DESLOCA = {"amanha": (1, "Amanhã é"), "depois de amanha": (2, "Depois de amanhã é"), "ontem": (-1, "Ontem foi")}
 _HORA_EM = re.compile(r"^(?:(?:me )?(?:diz|fala) |voce sabe |sabe )?(?:que|q|quantas) ?horas? (?:sao|e|esta|ta)(?: agora)? "
                       r"(?:em|no|na|nos|nas|la em|la no|la na|la nos) (.+?)(?: agora)?(?: por favor)?$|"
                       r"^(?:qual (?:e )?)?(?:o )?(?:horario|fuso(?: horario)?) (?:de|do|da|dos|das|em|no|na)(?: agora)? (.+?)(?: agora)?$|"
@@ -165,7 +169,8 @@ class Hora(Skill):
     ordem = 70
 
     def reconhece(self, ctx: Ctx) -> bool:
-        return bool(_HORA.search(ctx.t) or _DATA.search(ctx.t) or _SEMANA.search(ctx.t) or _cidade_pedida(ctx.t))
+        return bool(_HORA.search(ctx.t) or _DATA.search(ctx.t) or _SEMANA.search(ctx.t) or _OUTRO_DIA.search(ctx.t)
+                    or _cidade_pedida(ctx.t))
 
     async def responder(self, ctx: Ctx) -> Resposta | None:
         t = ctx.t
@@ -183,6 +188,12 @@ class Hora(Skill):
             return Resposta(f"Hoje é {data_extenso()}.")
         if _SEMANA.search(t):
             return Resposta(f"Hoje é {data_extenso().split(',')[0]}.")
+        m = _OUTRO_DIA.search(t)
+        if m:
+            qual, quando = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
+            delta, comeco = _DESLOCA[quando]
+            texto = data_extenso(now() + timedelta(days=delta))
+            return Resposta(f"{comeco} {texto.split(',')[0] if qual == 'dia da semana' else texto}.")
         return None
 
     def status(self):

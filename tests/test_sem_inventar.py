@@ -49,7 +49,7 @@ def test_hora_e_data_locais() -> None:
     for t in ["que horas são?", "que horas são agora", "você sabe que horas são", "me diz que horas são",
               "que horas são por favor", "horas", "qual é a hora"]:
         r = asyncio.run(router.route(t, []))
-        assert r.kind == "local" and r.reply and any(w in r.reply for w in ("Agora", "São", "meia", "hora")), (t, r)
+        assert r.kind == "local" and r.reply and any(w in r.reply for w in ("Agora", "São", "meia", "hora", "meio-dia")), (t, r)
     assert asyncio.run(router.route("que dia é hoje", [])).kind == "local"
 
 

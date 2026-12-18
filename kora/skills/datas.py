@@ -165,12 +165,17 @@ def acha_data(s: str, hoje: date, aniversario: str = "") -> tuple[date, str] | N
         try:
             if m.group(3):
                 d = date(int(m.group(3)), mes, dia)
+            elif (dia, mes) == (29, 2):   # 29 de fevereiro: o próximo ano bissexto
+                ano = hoje.year
+                while not (ano % 4 == 0 and (ano % 100 != 0 or ano % 400 == 0)) or date(ano, 2, 29) < hoje:
+                    ano += 1
+                return date(ano, 2, 29), f"29 de fevereiro de {ano}"
             else:
                 d = date(hoje.year, mes, dia)
                 if d < hoje:
                     d = date(hoje.year + 1, mes, dia)
         except ValueError:
-            return None
+            return "nao_existe"
         return d, f"{dia} de {MESES_PT[mes - 1]}" + (f" de {d.year}" if m.group(3) else "")
     m = re.search(r"\bdia (\d{1,2})\b", s)
     if m:
@@ -277,13 +282,18 @@ def _faltam(d: date, nome: str, hoje: date) -> str:
     return f"Faltam {dias} dias {alvo}{sem}."
 
 
+_RELATIVO = {"hoje": "Hoje é", "amanhã": "Amanhã é", "depois de amanhã": "Depois de amanhã é", "ontem": "Ontem foi"}
+
+
 def _cai(d: date, nome: str, hoje: date) -> str:
     dias = _dias_ate(d, hoje)
     dia_sem = _DIA_SEM[d.weekday()]
+    if nome in _RELATIVO:   # "que dia da semana é amanhã?" -> "Amanhã é sábado."
+        return f"{_RELATIVO[nome]} {dia_sem}."
     verbo = "cai" if dias >= 0 else "caiu"
     alvo = nome if (nome[0].isdigit() or nome.startswith("dia ")) else nome
-    if alvo[0].isdigit():
-        alvo = f"{alvo} de {d.year}" if d.year != hoje.year else alvo
+    if alvo[0].isdigit() and d.year != hoje.year and not alvo.endswith(str(d.year)):
+        alvo = f"{alvo} de {d.year}"
     return f"{_maiuscula(alvo)} {verbo} {'numa' if d.weekday() < 5 else 'num'} {dia_sem}."
 
 
@@ -380,6 +390,8 @@ class Datas(Skill):
             achado = acha_data(s, hoje, self.ajuste("aniversario"))
         if achado == "sem_aniversario":
             return "Ainda não sei o seu aniversário. Dá pra colocar no menu Skills, em Datas e feriados."
+        if achado == "nao_existe":   # "31 de fevereiro"
+            return "Essa data não existe."
         if not achado:
             return None
         d, nome = achado

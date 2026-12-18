@@ -175,15 +175,31 @@ def _candidatos(s: str):
         if mi <= 59:
             yield m.start(), -len(m.group()), ((12 if m.group(1) == "meio dia" else 0), mi, m.span(), True)
     m = _HORA_RE.search(s) or _HORA_SOLTA_RE.search(s)
-    if m:
+    if m and not (m.group(2) is None and re.search(r"minutos?$", m.group())):   # "a 5 minutos" é duração
         h = int(m.group(1))
         mins = m.group(2)
         periodo = m.group(3)
         mi = 30 if mins == "meia" else int(mins) if mins else 0
         explicito = bool(periodo) or h == 0 or h > 12
         h = _com_periodo(h, periodo)
+        if h == 24 and mi == 0:   # "às 24 horas" é meia-noite
+            h = 0
         if h <= 23 and mi <= 59:
             yield m.start(), -len(m.group()), (h, mi, m.span(), explicito)
+
+
+def horario_invalido(t: str) -> tuple[int, int] | None:
+    """Onde, no texto preparado, há uma hora que não existe ("às 25 horas", "às 7 e 70")."""
+    s = _prepara(t)
+    for rx in (_HORA_RE, _HORA_SOLTA_RE):
+        for m in rx.finditer(s):
+            if m.group(2) is None and re.search(r"minutos?$", m.group()):
+                continue
+            h, mins = int(m.group(1)), m.group(2)
+            mi = 30 if mins == "meia" else int(mins) if mins else 0
+            if h > 24 or mi > 59 or (h == 24 and mi):
+                return m.span()
+    return None
 
 
 def _hora_do_texto(s: str) -> tuple[int, int, tuple[int, int], bool] | None:
@@ -191,6 +207,62 @@ def _hora_do_texto(s: str) -> tuple[int, int, tuple[int, int], bool] | None:
     horário do texto ("às 9 de levar 2 pra 3" é 9 horas, não 2 pras 3)."""
     achados = sorted(_candidatos(s), key=lambda c: (c[0], c[1]))
     return achados[0][2] if achados else None
+
+
+_MESES = {m: i + 1 for i, m in enumerate(("janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto",
+                                           "setembro", "outubro", "novembro", "dezembro"))}
+
+
+def _dia_do_mes(dia: int, mes: int | None, agora: datetime, hm: tuple[int, int]):
+    """A próxima vez que cai o dia `dia` (do mês `mes`, se disse), contando a hora: o dia de hoje
+    com a hora já passada vai para o próximo mês (ou ano)."""
+    ano, m = agora.year, mes or agora.month
+    for _ in range(14):
+        try:
+            d = agora.replace(year=ano, month=m, day=dia).date()
+        except ValueError:
+            d = None
+        if d and (d > agora.date() or (d == agora.date() and hm > (agora.hour, agora.minute))):
+            return d
+        if mes:
+            ano += 1
+        else:
+            m, ano = (1, ano + 1) if m == 12 else (m + 1, ano)
+    return None
+
+
+def onde_esta_a_hora(t: str) -> tuple[int, int] | None:
+    """Onde está a hora no texto preparado (para tirar do assunto do lembrete), mesmo sem dia válido."""
+    hh = _hora_do_texto(_prepara(t))
+    return hh[2] if hh else None
+
+
+_DIA_FALADO = re.compile(rf"\b(depois de amanha|amanha|hoje)\b|"
+                        rf"\b(?:n[oa] |n[oa]s? proxim[oa]s? |proxim[oa] )?(segunda|terca|quarta|quinta|sexta|sabado|domingo)(?: feira)?\b|"
+                        rf"\b(?:n?o )?(dia \d{{1,2}}(?: de (?:{'|'.join(_MESES)}))?)\b")
+_COM_ACENTO = {"amanha": "amanhã", "depois de amanha": "depois de amanhã", "terca": "terça", "sabado": "sábado",
+               "marco": "março"}
+
+
+def dia_sem_hora(t: str) -> tuple[tuple[int, int], str] | None:
+    """O dia dito sem hora ("me lembra amanhã de…"): onde está no texto preparado e como falar
+    ("amanhã", "sexta", "dia 25")."""
+    m = _DIA_FALADO.search(_prepara(t))
+    if not m:
+        return None
+    falado = " ".join(_COM_ACENTO.get(w, w) for w in next(g for g in m.groups() if g).split())
+    return m.span(), falado.replace("depois de amanha", "depois de amanhã")
+
+
+def data_invalida(t: str) -> tuple[int, int] | None:
+    """Onde, no texto preparado, há um dia que não existe ("dia 30 de fevereiro", "dia 32")."""
+    s = _prepara(t)
+    for m in re.finditer(rf"\b(?:n?o )?dia (\d{{1,2}})(?: de ({'|'.join(_MESES)}))?\b", s):
+        dia, mes = int(m.group(1)), _MESES.get(m.group(2) or "")
+        maximo = {2: 29, 4: 30, 6: 30, 9: 30, 11: 30}.get(mes, 31) if mes else 31
+        if not 1 <= dia <= maximo:
+            return m.span()
+    return None
 
 
 def horario(t: str, agora: datetime, noite_se_passou: bool = False) -> tuple[datetime, list[tuple[int, int]]] | None:
@@ -207,6 +279,8 @@ def horario(t: str, agora: datetime, noite_se_passou: bool = False) -> tuple[dat
             # o trecho da duração dentro de s: do "daqui a" até o fim da última duração achada
             fim = rel.start(2) + max(b for _, b in d[1])
             return agora + timedelta(seconds=d[0]), [(rel.start(), fim)]
+        if rel.group(1) in ("daqui a", "daqui", "dentro de") and not _hora_do_texto(s[:rel.start()]):
+            return None   # "daqui a 0 minutos": não vira "à 0 hora" (meia-noite)
     hh = _hora_do_texto(s)
     if not hh:
         return None
@@ -230,6 +304,13 @@ def horario(t: str, agora: datetime, noite_se_passou: bool = False) -> tuple[dat
             spans.append(m.span())
             if delta == 0 and (h, mi) <= (agora.hour, agora.minute):
                 dia += timedelta(days=7)
+    if dia is None:   # "no dia 25 às 10", "dia 3 de janeiro às 9"
+        m = re.search(rf"\b(?:n?o )?dia (\d{{1,2}})(?: de ({'|'.join(_MESES)}))?\b", s)
+        if m:
+            dia = _dia_do_mes(int(m.group(1)), _MESES.get(m.group(2) or ""), agora, (h, mi))
+            if dia is None:
+                return None
+            spans.append(m.span())
     quando = agora.replace(hour=h, minute=mi, second=0, microsecond=0)
     if (hoje or (dia is None and noite_se_passou)) and not explicito and 1 <= h <= 11 and quando <= agora:
         noite = quando + timedelta(hours=12)
@@ -267,5 +348,9 @@ def falar_quando(quando: datetime, agora: datetime) -> str:
     elif 0 < dias < 7:
         dia = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"][quando.weekday()]
     else:
-        dia = f"dia {quando.day}/{quando.month:02d}"
+        meses = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
+                 "novembro", "dezembro")
+        dia = f"dia {quando.day} de {meses[quando.month - 1]}"   # falado: "25/12" viraria "25 barra 12"
+        if quando.year != agora.year and (quando.date() - agora.date()).days > 180:
+            dia += f" de {quando.year}"
     return f"{dia} {prefixo} {hora}"

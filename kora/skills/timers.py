@@ -17,7 +17,7 @@ from typing import Any
 
 from ..text import norm, now
 from . import Ctx, Resposta, Skill
-from .numeros import duracao, falar_duracao, falar_quando, horario, sem_duracao, texto_preparado
+from .numeros import duracao, falar_duracao, falar_quando, horario, horario_invalido, sem_duracao, texto_preparado
 from .repeticao import dias_do_pedido, falar_dias, nome_curto, proxima, tira_repeticao
 
 TIMER_W = r"(timer|timers|temporizador|temporizadores|cronometro|contagem regressiva)"
@@ -35,7 +35,7 @@ _CANCELA = re.compile(r"\b(cancela|cancelar|cancele|apaga|apagar|apague|remove|r
                       r"desliga|desligar|desativa|desativar|zera|zerar|esquece)\b"
                       rf"|^(?:kora )?(para|pare|parar)( o| a| os| as| todos os| todas as)? ({TIMER_W}|{ALARME_W})")
 _TODOS = re.compile(r"\b(todos|todas|tudo)\b")
-_CONECTOR_NOME = r"(?:d[oa]s?|pr[oa]s?|para (?:o |a |os |as )?|chamad[oa]|com (?:o )?nome(?: de)?)"
+_CONECTOR_NOME = r"(?:d[oa]s?|pr[oa]s?|para(?: o| a| os| as)?|chamad[oa]|com (?:o )?nome(?: de)?)"
 _NOME_DEPOIS = re.compile(rf"\b{TIMER_W}\s+{_CONECTOR_NOME}\s+([a-z0-9 ]+)")
 _NOME_FIM = re.compile(rf"\b{_CONECTOR_NOME}\s+([a-z ]+)$")
 _RUIDO_NOME = {"de", "do", "da", "por", "favor", "agora", "ai", "pra", "para", "um", "uma", "o", "a", "e",
@@ -207,7 +207,7 @@ class Timers(Skill):
                 return self._novo_alarme_repetido(h[0].hour, h[0].minute, dias)
             h = horario(t, now())
             if not h:
-                return Resposta(PERGUNTA_ALARME)
+                return Resposta(("Esse horário não existe. " if horario_invalido(t) else "") + PERGUNTA_ALARME)
             return self._novo_alarme(h[0])
 
         d = duracao(t)

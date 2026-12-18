@@ -31,12 +31,13 @@ AGORA = datetime(2026, 12, 17, 23, 40, tzinfo=TZ)      # quinta à noite
 @contextmanager
 def congelado():
     """Relógio parado na quinta 23:40 só durante o teste (o pytest roda tudo num processo só)."""
-    antes = timers.now, lembretes.now
+    antes = timers.now, lembretes.now, timers._agora_ms
     timers.now = lembretes.now = lambda: AGORA           # type: ignore[assignment]
+    timers._agora_ms = lambda: int(AGORA.timestamp() * 1000)   # o mesmo relógio para os timers da caixinha
     try:
         yield
     finally:
-        timers.now, lembretes.now = antes
+        timers.now, lembretes.now, timers._agora_ms = antes
 
 
 def rota(text: str, estado: dict | None = None) -> router.Route:

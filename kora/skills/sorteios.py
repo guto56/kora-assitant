@@ -20,7 +20,7 @@ _NUMERO = re.compile(r"\b(numero aleatorio|numero (?:de|entre) \d+ (?:a|e|ate) \
 _INTERVALO = re.compile(r"\b(?:de|entre) (\d+) (?:a|e|ate) (\d+)\b|\bate (\d+)\b")
 _SORTEIA = re.compile(r"^(?:(?:kora|por favor|ei) )*(?:sorteia|sorteie|sortear|faz um sorteio|faca um sorteio|escolhe|"
                       r"escolha|decide|decida|me ajuda a escolher|me ajuda a decidir)"
-                      r"(?: (?:um|uma|1|alguem|algo|um nome|1 nome|o nome|quem|qual))?(?: (?:entre|dentre|de))? (.+)$")
+                      r"(?: (?:um nome|1 nome|o nome|uma|um|1|alguem|algo|quem|qual))?(?: (?:entre|dentre|de))? (.+)$")
 _PPT = re.compile(r"\bpedra (?:e |,)?papel (?:e |ou )?tesoura\b|\bjokenpo\b")
 _SEP = re.compile(r"\s*,\s*|\s+(?:ou|e)\s+")
 _JOGADA = re.compile(r"\b(?:eu (?:escolho|jogo|vou de|tiro|fico com)|vou de|escolho) (pedra|papel|tesoura)\b")
