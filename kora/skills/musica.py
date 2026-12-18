@@ -1,7 +1,7 @@
 """Música pelo Spotify da própria Kora (Spotify Web API): tocar, pausar, pular, voltar e
-"que música é essa?". Precisa de conta Premium e de um app no developer.spotify.com (passo a
-passo no README). O login é OAuth com PKCE, sem senha nem segredo; o token fica só neste
-computador. A Kora controla um Spotify aberto (celular, computador, TV, caixinha Connect).
+"que música é essa?". Precisa de conta Premium. Quem usa só aperta "Conectar" e autoriza no
+Spotify; o app da Kora (SPOTIFY_CLIENT_ID no .env) é configurado uma vez pelo dono (README).
+O login é OAuth com PKCE, sem senha nem segredo; o token fica só neste computador. A Kora controla um Spotify aberto (celular, computador, TV, caixinha Connect).
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 import httpx
 
 from ..text import norm
-from . import Ajuste, Ctx, Resposta, Skill, restaura
+from . import INDISPONIVEL, Ajuste, Ctx, Resposta, Skill, restaura
 from .oauth import Tokens, novo_login, volta_do_login
 
 log = logging.getLogger("kora.musica")
@@ -79,8 +79,7 @@ class Musica(Skill):
     ordem = 50
     conta = "oauth"
     ajustes = [
-        Ajuste("client_id", "Client ID do app do Spotify", env="SPOTIFY_CLIENT_ID",
-               ajuda="Crie um app em developer.spotify.com (passo a passo no README) e cole o Client ID aqui."),
+        Ajuste("client_id", "Client ID do app do Spotify", env="SPOTIFY_CLIENT_ID", oculto=True),
         Ajuste("dispositivo", "Tocar de preferência em", ajuda="Nome do aparelho no Spotify (ex.: PC do Augusto). "
                "Vazio: o que estiver tocando, ou o primeiro que aparecer."),
     ]
@@ -276,17 +275,23 @@ class Musica(Skill):
     def conectada(self) -> bool | None:
         return tokens.conectado()
 
+    def disponivel(self) -> bool:
+        return bool(self.ajuste("client_id"))
+
+    def conta_nome(self) -> str:
+        return str(tokens.ler().get("conta") or "")
+
     def status(self):
-        if not self.ajuste("client_id"):
-            return {"pronta": False, "texto": "Precisa do Client ID do seu app do Spotify (passo a passo no README)."}
+        if not self.disponivel():
+            return {"pronta": False, "texto": INDISPONIVEL}
         if not tokens.conectado():
-            return {"pronta": False, "texto": "Precisa conectar a conta do Spotify."}
+            return {"pronta": False, "texto": "Conecte sua conta do Spotify (precisa de Premium)."}
         return {"pronta": True, "texto": "Conectada."}
 
-    async def conectar(self, base_url: str) -> str:
+    async def conectar(self, base_url: str, extra: dict[str, Any] | None = None) -> str:
         client_id = self.ajuste("client_id")
         if not client_id:
-            raise RuntimeError("Preencha o Client ID do app do Spotify e salve antes de conectar.")
+            raise RuntimeError(INDISPONIVEL)
         redirect = f"{base_url}/oauth/{self.id}/callback"
         state, desafio = novo_login(self.id, redirect)
         return AUTORIZAR + "?" + urlencode({
@@ -299,8 +304,16 @@ class Musica(Skill):
             "grant_type": "authorization_code", "code": code, "redirect_uri": p["redirect"],
             "client_id": self.ajuste("client_id"), "code_verifier": p["verificador"]})
         if r.status_code >= 400:
-            raise RuntimeError(f"o Spotify recusou o login (HTTP {r.status_code}). Confira o Redirect URI do app.")
+            log.warning("spotify recusou o login: HTTP %s %s", r.status_code, r.text[:200])
+            raise RuntimeError("o Spotify não aceitou o login. Tente de novo.")
         tokens.guardar_resposta(r.json())
+        try:   # nome da conta para o cartão ("Conectado como ...")
+            me = await self._api("GET", "/me")
+            if me.status_code == 200:
+                j = me.json()
+                tokens.guardar(conta=j.get("display_name") or j.get("email") or j.get("id") or "")
+        except Exception:
+            log.warning("spotify: não leu o nome da conta", exc_info=True)
 
     async def desconectar(self) -> None:
         tokens.apagar()

@@ -1,8 +1,9 @@
 """Google Agenda da própria Kora (só leitura): "o que eu tenho hoje?", "qual meu próximo
 compromisso?" e os compromissos da rotina de bom dia.
 
-Precisa de um projeto seu no Google Cloud com a Google Calendar API ligada e um cliente OAuth
-(passo a passo no README). Login com OAuth + PKCE; o token fica só neste computador (.kora/).
+Quem usa só aperta "Conectar" e autoriza na conta Google. O cliente OAuth da Kora
+(GOOGLE_CLIENT_ID/SECRET no .env) é configurado uma vez pelo dono (README). Login com OAuth +
+PKCE; o token fica só neste computador (.kora/).
 """
 from __future__ import annotations
 
@@ -16,14 +17,16 @@ import httpx
 
 from .. import config
 from ..text import now
-from . import Ajuste, Ctx, Resposta, Skill
+from . import INDISPONIVEL, Ajuste, Ctx, Resposta, Skill
 from .oauth import Tokens, novo_login, volta_do_login
 
 log = logging.getLogger("kora.agenda")
 
 AUTORIZAR = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
-EVENTOS = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+REVOGAR = "https://oauth2.googleapis.com/revoke"
+AGENDA = "https://www.googleapis.com/calendar/v3/calendars/primary"
+EVENTOS = AGENDA + "/events"
 ESCOPO = "https://www.googleapis.com/auth/calendar.readonly"
 
 NAO_CONECTADA = "A Google Agenda ainda não está conectada. Dá pra conectar no menu Skills."
@@ -87,10 +90,8 @@ class Agenda(Skill):
     ordem = 55
     conta = "oauth"
     ajustes = [
-        Ajuste("client_id", "Client ID do Google", env="GOOGLE_CLIENT_ID",
-               ajuda="Do cliente OAuth no Google Cloud (passo a passo no README)."),
-        Ajuste("client_secret", "Client secret do Google", tipo="senha", env="GOOGLE_CLIENT_SECRET",
-               ajuda="Do mesmo cliente OAuth. Fica só neste computador."),
+        Ajuste("client_id", "Client ID do Google", env="GOOGLE_CLIENT_ID", oculto=True),
+        Ajuste("client_secret", "Client secret do Google", tipo="senha", env="GOOGLE_CLIENT_SECRET", oculto=True),
     ]
 
     def _configurada(self) -> bool:
@@ -167,16 +168,22 @@ class Agenda(Skill):
     def conectada(self) -> bool | None:
         return tokens.conectado()
 
+    def disponivel(self) -> bool:
+        return self._configurada()
+
+    def conta_nome(self) -> str:
+        return str(tokens.ler().get("conta") or "")
+
     def status(self):
         if not self._configurada():
-            return {"pronta": False, "texto": "Precisa do Client ID e do Client secret do Google (passo a passo no README)."}
+            return {"pronta": False, "texto": INDISPONIVEL}
         if not tokens.conectado():
-            return {"pronta": False, "texto": "Precisa conectar a conta do Google."}
+            return {"pronta": False, "texto": "Conecte sua conta Google (a Kora só lê a agenda)."}
         return {"pronta": True, "texto": "Conectada (só leitura)."}
 
-    async def conectar(self, base_url: str) -> str:
+    async def conectar(self, base_url: str, extra: dict[str, Any] | None = None) -> str:
         if not self._configurada():
-            raise RuntimeError("Preencha o Client ID e o Client secret do Google e salve antes de conectar.")
+            raise RuntimeError(INDISPONIVEL)
         redirect = f"{base_url}/oauth/{self.id}/callback"
         state, desafio = novo_login(self.id, redirect)
         return AUTORIZAR + "?" + urlencode({
@@ -191,15 +198,28 @@ class Agenda(Skill):
             "client_id": self.ajuste("client_id"), "client_secret": self.ajuste("client_secret"),
             "code_verifier": p["verificador"]})
         if r.status_code >= 400:
-            raise RuntimeError(f"o Google recusou o login (HTTP {r.status_code}). Confira o redirect URI do cliente.")
+            log.warning("google recusou o login: HTTP %s %s", r.status_code, r.text[:200])
+            raise RuntimeError("o Google não aceitou o login. Tente de novo.")
         j = r.json()
         if not j.get("refresh_token"):
             raise RuntimeError("o Google não mandou o acesso permanente. Tire o acesso da Kora em "
                                "myaccount.google.com/permissions e conecte de novo.")
         tokens.guardar_resposta(j)
+        try:   # o id da agenda principal é o e-mail da conta: vira o "Conectado como ..."
+            r = await _http.get(AGENDA, headers={"Authorization": f"Bearer {await self._token()}"})
+            if r.status_code == 200:
+                tokens.guardar(conta=r.json().get("id") or "")
+        except Exception:
+            log.warning("agenda: não leu o nome da conta", exc_info=True)
 
     async def desconectar(self) -> None:
+        refresh = tokens.ler().get("refresh_token")
         tokens.apagar()
+        if refresh:   # tira o acesso da Kora na conta Google também (se falhar, o token local já sumiu)
+            try:
+                await _http.post(REVOGAR, data={"token": refresh})
+            except Exception:
+                log.warning("agenda: revogar falhou", exc_info=True)
 
 
 SKILL = Agenda()

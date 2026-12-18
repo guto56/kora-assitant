@@ -53,17 +53,28 @@ mudar os ajustes e conectar ou desconectar contas.
 | Lembretes | "me lembra às 18h de comprar pão", "daqui a 20 minutos me lembra de tirar o bolo", "quais são meus lembretes?", "cancela o lembrete do médico" | nada: ficam guardados no servidor (`.kora/`), tocam na caixinha na hora e continuam depois de reiniciar |
 | Listas | "coloca arroz e feijão na lista de compras", "o que tem na lista?", "tira o arroz da lista", "lista de tarefas" | nada: guardadas no servidor. Sem nome, é a lista de compras |
 | Clima | "como tá o tempo?", "vai chover amanhã?", "quantos graus em São Paulo?" | nada: Open-Meteo, grátis e sem conta. Cidade padrão Cuiabá, muda no menu ou em `KORA_CIDADE` |
-| Música (Spotify) | "toca Legião Urbana", "toca a playlist de rock", "pausa a música", "próxima", "que música é essa?" | conta Premium e um app seu no Spotify (passo a passo abaixo) |
-| Google Agenda | "o que eu tenho hoje?", "qual meu próximo compromisso?", "minha agenda de amanhã" | um cliente OAuth seu no Google Cloud (passo a passo abaixo). Só leitura |
+| Música (Spotify) | "toca Legião Urbana", "toca a playlist de rock", "pausa a música", "próxima", "que música é essa?" | botão **Conectar** e conta Premium |
+| Google Agenda | "o que eu tenho hoje?", "qual meu próximo compromisso?", "minha agenda de amanhã" | botão **Conectar** com a conta Google. Só leitura |
 | Rotina bom dia | "bom dia", "como tá meu dia?" | nada: fala a hora e o clima. Com a Google Agenda conectada, também os compromissos de hoje |
 | Hora e data | "que horas são?", "que dia é hoje?" | nada |
-| Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | endereço e token do Home Assistant (passo a passo abaixo) |
+| Casa (Home Assistant) | "acende a luz da sala", "desliga a tomada do quarto" | o endereço da casa e o botão **Conectar** (login do próprio Home Assistant) |
 | Pesquisa na web | "quanto tá o dólar?" | `OPENROUTER_API_KEY` |
 | Modo conversa | "Kora, modo conversa" liga uma conversa livre: você fala à vontade sem dizer "Kora" por até 3 minutos (anel rosa e o tempo que falta na tela). "Encerra a conversa", "chega de conversa" ou "para" desliga | nada |
 
 O que você muda no menu fica em `.kora/skills.json`, neste computador (fora do git, só o seu usuário
-lê). Token e senha nunca voltam para o navegador: o cartão mostra só "guardado". O menu só abre
-pelo próprio computador (localhost) e recusa pedidos vindos de outros sites.
+lê). O menu só abre pelo próprio computador (localhost) e recusa pedidos vindos de outros sites.
+
+### Contas (Spotify, Google Agenda, Casa)
+
+Para quem usa é como nos apps: no cartão da skill, **Conectar**, entra na conta, autoriza e volta
+para o menu já conectado ("Conectado como ..."). **Desconectar** apaga o acesso deste computador
+(no Google e no Home Assistant também tira o acesso da Kora na conta). Ninguém digita Client ID,
+chave ou token. Os tokens ficam só neste computador, em `.kora/` (arquivos 0600, fora do git), e
+nunca voltam para o navegador.
+
+O Spotify e o Google precisam de um app da Kora cadastrado neles. Isso é feito **uma vez pelo dono
+da Kora**, no `.env` (passo a passo abaixo). Enquanto o `.env` não tem essas chaves, o cartão mostra
+**Indisponível**. A Casa não precisa de nada no `.env`: cada pessoa entra no próprio Home Assistant.
 
 Fora do modo conversa, toda vez precisa dizer "Kora", como antes. A única exceção é a de sempre:
 quando ela faz uma pergunta, dá 3,5 segundos para começar a responder sem o nome (Ajustes da caixinha, "Continuar ouvindo").
@@ -72,53 +83,48 @@ Quando os 3 minutos acabam, ela avisa numa frase curta e volta ao normal.
 No modo conversa a Kora ignora calada o que não parece ser para ela: silêncio, ruído, "hm" e o que a
 transcrição inventa no silêncio ("obrigado por assistir"). O detector de fala da caixinha já corta o resto.
 
-### Conectar o Spotify
+### Dono da Kora: app do Spotify (uma vez)
 
-A Kora usa o Spotify dela, com um app seu no Spotify (é grátis, mas o Spotify só deixa controlar
-a música com conta **Premium**). Ela controla um Spotify que esteja aberto no celular, no
-computador ou na TV.
-
-1. Entre em [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) com a sua conta e clique em **Create app**.
-2. Nome e descrição: qualquer um (ex.: Kora). Em **Redirect URIs** coloque exatamente
+1. Entre em [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) e clique em **Create app**.
+2. Nome e descrição: Kora. Em **Redirect URIs** coloque exatamente
    `http://127.0.0.1:8000/oauth/musica/callback` (se mudou a porta no `KORA_PORT`, use a sua).
 3. Marque **Web API**, aceite os termos do Spotify e salve.
-4. Abra **Settings** do app e copie o **Client ID** (o Client Secret não é usado).
-5. No menu **Skills** (`http://localhost:8000/skills`), cartão Música: cole o Client ID, salve e
-   clique em **Conectar conta**. Faça o login do Spotify e volte.
+4. Em **Settings**, copie o **Client ID** para o `.env` como `SPOTIFY_CLIENT_ID` e reinicie a Kora
+   (o Client Secret não é usado: o login é OAuth com PKCE).
 
-O login é OAuth com PKCE: a Kora não vê sua senha e o token fica só neste computador, em `.kora/`
-(fora do git). Também dá para pôr o Client ID no `.env` como `SPOTIFY_CLIENT_ID`. Para tirar o
-acesso, **Desconectar conta** no menu.
+Limite do Spotify: app em **Development Mode** precisa que o dono tenha Premium e aceita só 5
+pessoas, que o dono cadastra em **User Management** no painel. Para liberar para qualquer um é
+preciso pedir acesso estendido ao Spotify, que hoje só é dado a apps já estabelecidos e com escala.
+Quem usa também precisa de Premium para controlar a música.
 
-### Conectar a Google Agenda
-
-A Kora lê a agenda com um acesso dela, só leitura, por um projeto seu no Google Cloud (grátis).
+### Dono da Kora: cliente do Google (uma vez)
 
 1. Em [console.cloud.google.com](https://console.cloud.google.com) crie um projeto (ex.: Kora).
 2. **APIs e serviços > Biblioteca**: procure **Google Calendar API** e clique em **Ativar**.
 3. **Google Auth Platform** (tela de consentimento OAuth): tipo **Externo**, nome Kora e o seu e-mail.
-   Em **Público**, adicione o seu próprio Gmail como usuário de teste.
+   Em **Público**, adicione como usuários de teste os Gmails de quem vai usar.
 4. **Clientes > Criar cliente**: tipo **Aplicativo da Web**. Em **URIs de redirecionamento autorizados**
    coloque `http://127.0.0.1:8000/oauth/agenda/callback` (ou a sua porta).
-5. Copie o **ID do cliente** e a **Chave secreta do cliente**, cole no cartão Google Agenda do menu
-   **Skills**, salve e clique em **Conectar conta**. O Google avisa que o app não foi verificado:
-   é o seu próprio app, então é só ir em **Avançado** e continuar.
+5. Copie o **ID do cliente** e a **Chave secreta do cliente** para o `.env` como `GOOGLE_CLIENT_ID` e
+   `GOOGLE_CLIENT_SECRET` e reinicie a Kora.
 
-Em modo de teste o Google derruba esse acesso a cada 7 dias, e aí é só clicar em Conectar conta de
-novo. Para não precisar, mude o app para **Em produção** na tela do Google Auth Platform (ele
-continua só seu; o aviso de app não verificado continua aparecendo no login). O token e a chave
-secreta ficam só neste computador, em `.kora/`. Também dá para pôr `GOOGLE_CLIENT_ID` e
-`GOOGLE_CLIENT_SECRET` no `.env`.
+Limite do Google: ler a agenda é um escopo "sensível". Sem verificação do Google o login mostra o
+aviso de app não verificado (a pessoa vai em **Avançado** e continua), aceita no máximo 100 pessoas, e
+em modo de teste o acesso cai a cada 7 dias (é só Conectar de novo). Para um produto aberto é preciso
+a verificação do Google: política de privacidade, página inicial, domínio verificado, justificativa
+e vídeo mostrando o uso.
 
-### Conectar o Home Assistant
+### Casa (Home Assistant)
 
-1. No Home Assistant, clique no seu nome (canto de baixo) > aba **Segurança** > **Tokens de acesso de
-   longa duração** > **Criar token**. Dê o nome "Kora" e copie o token.
-2. Em http://localhost:8000/skills, no cartão **Casa**, abra **Ajustes**, cole o endereço (ex.:
-   `http://192.168.0.10:8123`) e o token, e clique em **Salvar**. Vale na hora, sem reiniciar.
+1. No cartão **Casa**, digite o endereço do Home Assistant (ex.: `http://homeassistant.local:8123`
+   ou `http://192.168.0.10:8123`) e clique em **Conectar**.
+2. Entre com o seu usuário do Home Assistant e autorize. Volta conectado com o nome da casa.
 3. Teste: "Kora, acende a luz da sala". Os nomes são os que aparecem no Home Assistant.
 
-(`HA_URL` e `HA_TOKEN` no `.env` continuam funcionando; o que for salvo no menu vale mais.)
+É o login oficial do Home Assistant (o mesmo dos apps dele): o Home Assistant reconhece a Kora pelo
+endereço dela (`http://127.0.0.1:8000/`), sem cadastro nenhum. A Kora renova o acesso sozinha; ele
+só vence se ficar 90 dias sem uso. Para o dono, `HA_URL` e `HA_TOKEN` (token de longa duração) no
+`.env` continuam funcionando quando não há casa conectada pelo botão.
 
 ### Criar uma skill nova
 
@@ -204,6 +210,7 @@ python tests/test_clima.py      # clima com o Open-Meteo simulado (sem internet)
 python tests/test_lembretes_listas.py  # lembretes (guardar, tocar na hora, reiniciar) e listas
 python tests/test_musica.py     # Spotify simulado: login PKCE, tocar, pausar, sem aparelho, sem Premium
 python tests/test_bomdia_agenda.py  # rotina de bom dia e Google Agenda simulados
+python tests/test_casa_login.py # Home Assistant simulado: Conectar, login, renovar e desconectar
 node tests/timers.test.js       # timers da caixinha: vários ao mesmo tempo, sobrevivem a recarregar
 python tests/test_nuvem_mock.py
 python tests/test_aprender.py   # rótulo automático, guardar/apagar, agenda e decisão de troca

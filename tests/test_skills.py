@@ -161,16 +161,18 @@ def test_casa_sem_conexao() -> None:
         skills.ligar("casa", True)
 
 
-def test_ajustes_e_senha_nunca_voltam() -> None:
+def test_credenciais_ocultas_nunca_voltam() -> None:
+    """Endereço/token antigos da casa (salvos antes do botão Conectar) continuam valendo,
+    mas não aparecem no menu e não mudam por ele."""
     casa = skills.get("casa")
-    skills.guardar_ajustes(casa, {"url": "http://192.168.0.10:8123", "token": "segredo-123"})
-    salvo = json.loads((dados.PASTA / "skills.json").read_text())
-    assert salvo["ajustes"]["casa"]["token"] == "segredo-123"
+    d = skills._carregar()
+    d["ajustes"]["casa"] = {"url": "http://192.168.0.10:8123", "token": "segredo-123"}
+    skills._salvar()
+    assert casa.ajuste("token") == "segredo-123"
     menu = casa.para_menu()
-    assert "segredo-123" not in json.dumps(menu)
-    tok = next(c for c in menu["ajustes"] if c["id"] == "token")
-    assert tok["definido"] and "valor" not in tok
-    skills.guardar_ajustes(casa, {"url": "http://192.168.0.10:8123", "token": ""})   # em branco = mantém
+    assert "segredo-123" not in json.dumps(menu) and menu["ajustes"] == []
+    assert menu["conta"] == "oauth" and menu["conta_campo"]["id"] == "url"
+    skills.guardar_ajustes(casa, {"token": "outro"})            # pelo menu não muda
     assert casa.ajuste("token") == "segredo-123"
     skills.guardar_ajustes(casa, {"_limpar": ["url", "token"]})
     assert casa.ajuste("token") == "" and casa.ajuste("url") == ""
@@ -288,8 +290,10 @@ def test_menu_skills_api() -> None:
         assert client.post("/api/skills/timers", json={"ativa": True}).json()["ativa"] is True
         r = client.post("/api/skills/casa", json={"ajustes": {"token": "abc-secreto"}})
         assert r.status_code == 200 and "abc-secreto" not in r.text
+        assert skills.get("casa").ajuste("token") == ""             # token não entra pelo menu
+        r = client.post("/api/skills/casa/conectar", json={"url": ""})
+        assert r.status_code == 400 and "endereço" in r.json()["detail"]
         assert client.post("/api/skills/casa/desconectar").status_code == 200
-        assert skills.get("casa").ajuste("token") == ""
         assert client.post("/api/skills/nao-existe", json={"ativa": True}).status_code == 404
         h = client.get("/api/health").json()
         assert h["skills"]["conversa"]["ativa"] is True

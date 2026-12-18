@@ -28,7 +28,7 @@ from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Literal
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -701,7 +701,11 @@ async def skills_mudar(skill_id: str, req: SkillUpdate):
 async def skills_conectar(skill_id: str, request: Request):
     s = _skill_ou_404(skill_id)
     try:
-        url = await s.conectar(_base_local(request))
+        extra = await request.json() if await request.body() else {}
+    except ValueError:
+        extra = {}
+    try:
+        url = await s.conectar(_base_local(request), extra if isinstance(extra, dict) else {})
     except Exception as exc:
         raise HTTPException(400, str(exc)) from None
     return {"url": url}
@@ -716,20 +720,17 @@ async def skills_desconectar(skill_id: str):
 
 @app.get("/oauth/{skill_id}/callback")
 async def oauth_volta(skill_id: str, request: Request, code: str = "", state: str = "", error: str = ""):
-    """Volta do login do Spotify/Google: troca o código pelo token e guarda só neste computador."""
+    """Volta do login (Spotify, Google, Home Assistant): troca o código pelo token, guarda só neste
+    computador e devolve a pessoa para o menu Skills, já conectada (ou com o motivo do erro)."""
     s = _skill_ou_404(skill_id)
     if error or not code:
-        msg = f"Login cancelado ({error or 'sem código'})."
+        q = {"erro": "Login cancelado."}
     else:
         try:
             await s.callback(code, state, _base_local(request))
-            msg = f"{s.nome}: conta conectada. Pode fechar esta aba."
+            q = {"ok": s.id}
         except Exception as exc:
             log.warning("oauth %s: %s", skill_id, exc)
-            msg = f"Não deu para conectar: {exc}"
-    from html import escape
-    return HTMLResponse(
-        f"<!doctype html><meta charset=utf-8><title>Kora</title>"
-        f"<body style='font-family:system-ui;background:#0d0f14;color:#e8eaf0;padding:2rem'>"
-        f"<p>{escape(msg)}</p><p><a style='color:#7cc4ff' href='/skills'>Voltar para Skills</a></p>"
-        f"<script>try{{window.opener&&window.opener.postMessage('kora-skills','*')}}catch(e){{}}</script>")
+            q = {"erro": f"Não deu para conectar: {exc}"}
+    from urllib.parse import urlencode
+    return RedirectResponse(f"/skills?{urlencode(q)}#{s.id}", status_code=303)
