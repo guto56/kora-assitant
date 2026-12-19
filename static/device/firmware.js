@@ -113,7 +113,7 @@
     document.body.dataset.state = st;
     $("status").textContent = st === "error" ? S.error
       : st === "ringing" ? `${timers.ringing().map(Timers.label).join(", ")}: diga “Kora, para” ou aperte o botão`
-      : st === "live" ? `${LABELS.live} · ${liveLeft()}`
+      : st === "live" ? `${S.liveLivre || (S.health && S.health.computador && S.health.computador.livre) ? "Modo livre: pode falar" : LABELS.live} · ${liveLeft()}`
       : LABELS[st];
     document.body.classList.toggle("live", liveOn());
     $("power").textContent = S.wantOn ? "Desligar" : "Ligar a Kora";
@@ -527,6 +527,9 @@
     const speech = !!(S.seg && S.seg.active);
     if (bars.speech !== speech) { bars.speech = speech; $("vadBar").classList.toggle("speech", speech); }
     setBar("micBar", Math.min(100, Math.round(Math.sqrt(S.mic ? S.mic.level : 0) * 220)));
+    // o miolo do anel acompanha a voz (só enquanto ela ouve um pedido)
+    const lvl = S.capture ? Math.round(Math.min(1, bars.micBar / 100) * 20) / 20 : 0;
+    if (bars.lvl !== lvl) { bars.lvl = lvl; const o = $("orbe"); if (o) o.style.setProperty("--lvl", lvl); }
   }
 
   function onSpeechStart(ev) {
@@ -963,6 +966,7 @@
         turn.ms = done.ms || {};
         showLatency(turn);
         log("Kora: " + done.reply);
+        window.dispatchEvent(new CustomEvent("kora:turno", { detail: { voce: turn.user, kora: done.reply } }));
       }
     } catch (e) {
       if (e.name !== "AbortError") {
@@ -1077,13 +1081,23 @@
     arm();
   }
 
+  function renderMute() {
+    const b = $("mute");
+    if (!b) return;
+    b.classList.toggle("on", S.muted);
+    b.setAttribute("aria-pressed", S.muted ? "true" : "false");
+    const rotulo = S.muted ? "Ligar microfone (M)" : "Desligar microfone (M)";
+    b.setAttribute("aria-label", rotulo);
+    b.title = rotulo;
+  }
+
   function toggleMute() {
     if (!S.on) return;
     S.muted = !S.muted;
     S.mic.setEnabled(!S.muted);
     if (S.muted) { Ear.stop(); S.capture = null; S.armedUntil = 0; S.wakeAudio = null; S.seg.reset(); if (S.wake) S.wake.reset(); }
     else Ear.start();
-    $("mute").classList.toggle("on", S.muted);
+    renderMute();
     render();
   }
 
@@ -1099,7 +1113,7 @@
   function panel() {
     const h = S.health;
     const rows = [
-      ["Wake word", S.wake ? `${S.wake.name}, confirmado pela nuvem`
+      ["Palavra de ativação", S.wake ? `${S.wake.name}, confirmado pela nuvem`
         : settings.wakeEngine === "modelo" && !S.on ? "modelo “Kora”: carrega ao ligar"
         : SRClass ? "“Kora” pelo reconhecimento do Chrome (reserva)" : "indisponível neste navegador: use o botão de ação"],
       ["Detector de fala", S.vad ? S.vad.name : "carrega ao ligar"],
@@ -1167,20 +1181,20 @@
   }
 
   function renderComputador() {
-    const info = $("pcInfo"), lista = $("pcLista");
-    if (!info || !lista) return;
+    // o título, o subtítulo e a cor do estado do Mac ficam no app.js (KoraUI.estadoPc), uma tabela de textos só
+    const lista = $("pcLista");
+    if (!lista) return;
+    if (window.KoraUI) window.KoraUI.desenhaPc();
     const c = S.computador;
-    if (!c) { info.textContent = "Sem resposta do servidor."; lista.innerHTML = ""; return; }
-    info.textContent = !c.pareados ? "Nenhum Mac vinculado ainda."
-      : c.sessao ? "Kora conectada no computador."
-      : c.online ? "App aberto, Kora não conectada agora."
-      : "App fechado no Mac.";
-    lista.innerHTML = c.aparelhos.map((a) => {
+    if (!c) { lista.innerHTML = ""; lista.dataset.html = ""; return; }
+    const html = c.aparelhos.map((a) => {
       const cls = c.sessao && a.online ? "dot sessao" : a.online ? "dot on" : "dot";
       const estado = c.sessao && a.online ? "conectada" : a.online ? "aberto" : "fechado";
       return `<li><i class="${cls}"></i><span class="nome">${esc(a.nome)} <small>(${estado})</small></span>
-        <button data-pc="desvincular" data-id="${esc(a.id)}" data-confirm="Toque de novo">Desvincular</button></li>`;
+        <button data-pc="desvincular" data-id="${esc(a.id)}" data-confirm="Toque de novo" aria-label="Desvincular ${esc(a.nome)}">Desvincular</button></li>`;
     }).join("") + (c.online ? `<li><button data-pc="sessao" data-ativa="${c.sessao ? "" : "1"}">${c.sessao ? "Desconectar" : "Conectar agora"}</button></li>` : "");
+    // redesenha só se mudou (roda a cada 3 s: não pode apagar o "Toque de novo" nem o foco)
+    if (lista.dataset.html !== html) { lista.innerHTML = html; lista.dataset.html = html; }
   }
 
   function pcMsg(texto, tipo) {
@@ -1256,11 +1270,19 @@
   };
   window.addEventListener("keydown", (e) => {
     if (e.target.closest && e.target.closest("select,input,textarea")) return;
-    if (e.code === "Space") { e.preventDefault(); action(); }
-    if (e.key === "m") toggleMute();
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    // espaço é o botão de ação em qualquer lugar; num botão focado o navegador também "clicaria"
+    // nele ao soltar a tecla, e o keyup abaixo cancela esse clique (senão disparava duas vezes)
+    if (e.code === "Space") { e.preventDefault(); if (!e.repeat) action(); }
+    if (e.key === "m" || e.key === "M") toggleMute();
+  });
+  window.addEventListener("keyup", (e) => {
+    if (e.code !== "Space" || !e.target.closest || e.target.closest("select,input,textarea")) return;
+    if (e.target.closest("button,a,summary")) e.preventDefault();
   });
   bindSettings();
   bindComputador();
+  renderMute();
   $("volLabel").textContent = Math.round(settings.volume * 10);
   document.documentElement.style.setProperty("--vol", settings.volume);
   setInterval(render, 500);
