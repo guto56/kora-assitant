@@ -24,7 +24,7 @@ from ..text import norm
 from . import Ctx, Resposta, Skill, ativa as skill_ativa, get as skill_get, restaura
 from .conversa import SEGUNDOS as CONVERSA_SEGUNDOS, ligada_agora as conversa_ligada
 
-_PC = r"(?:computador|pc|mac|macbook|notebook|note|maquina|orla)"   # "conecta no Orla" (o app do Mac) também
+_PC = r"(?:computador|pc|mac|macbook|notebook|note|maquina|orla|ola|olla|horla|orlla)"   # "conecta no Orla" (o app do Mac) também; 19/12: a transcrição ouviu "conecta no Ola"
 _CONECTA = re.compile(
     r"^(?:(?:pode|consegue|quero que voce|voce pode|da pra|preciso que voce) )?(?:se )?"
     r"(?:conecta|conectar|conecte|acessa|acessar|acesse|entra|entrar|entre|controla|controlar|controle|"

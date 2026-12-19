@@ -281,6 +281,8 @@ def test_orla_sem_pareamento_x_fechado() -> None:
         await hub._mensagem(con, "oi", {"token": "", "nome": "MacBook do Augusto", "pode": ["pedido", "livre"]})
         assert ws2.recebidas == [{"t": "token_invalido"}]
         assert hub.situacao() == "sem_par" and hub.resumo()["sem_pareamento"] == 1
+        r = await rota("conecta no Ola")      # transcrição de "Kora, conecta no Orla" na voz da Luciana
+        assert r.reply == pc.SEM_PAREAR, r.reply
         r = await rota("Kora, conecta no Orla")
         assert r.reply == "Ainda não estou pareada com o Orla. Abra Ajustes › Kora no Orla e toque em Parear.", r.reply
         assert (await rota("Kora, ativa o modo livre")).reply == pc.SEM_PAREAR
