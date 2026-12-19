@@ -99,11 +99,11 @@ def test_sem_orla() -> None:
     async def t():
         limpar()
         r = await rota("Kora, ativa o modo livre")
-        assert "Ainda não tem computador pareado" in r.reply and not hub.livre
+        assert r.reply == pc.SEM_PAREAR and not hub.livre
         # um app pareado que não executa pedidos (versão antiga)
         await orla(pode=())
         r = await rota("ativa o modo livre")
-        assert "precisa" in r.reply or "não está conectado" in r.reply, r.reply
+        assert r.reply == pc.APP_ANTIGO, r.reply
         assert not hub.livre
         # sem o Orla, "modo livre de 3 minutos" continua sendo o modo conversa
         r = await rota("Kora, ativa o modo livre de 3 minutos")
@@ -121,7 +121,7 @@ def test_liga_manda_pedido_e_para() -> None:
             return "Pronto, abri a busca no Safari."
         ws = await orla(responde=responde)
         r = await rota("Kora, ativa o modo livre")
-        assert r.reply == "Modo livre ligado. Pode pedir que eu faço no seu Mac.", r.reply
+        assert r.reply == "Modo livre ligado.", r.reply
         # a caixinha ouve sem "Kora" pelos mesmos 3 minutos e sai junto com o modo livre
         assert r.acoes == [{"tipo": "conversa", "ligar": True, "segundos": 180, "livre": True}]
         assert hub.livre and hub.sessao
@@ -154,7 +154,7 @@ def test_conecta_e_liga_junto_e_desconecta() -> None:
         limpar()
         ws = await orla(responde=lambda x: "feito")
         r = await rota("Kora, conecta no meu computador e ativa o modo livre")
-        assert r.reply == "Conectei no seu computador e liguei o modo livre. Pode pedir que eu faço no seu Mac.", r.reply
+        assert r.reply == "Conectei no seu computador e liguei o modo livre.", r.reply
         assert hub.livre
         r = await rota("desconecta", {"conversa": True})
         assert r.reply == "Desconectei do computador." and not hub.livre and not hub.sessao
@@ -291,10 +291,11 @@ def test_conecta_e_pede_no_mac() -> None:
         await orla(responde=responde)
         # a frase do print do Augusto: antes caía na IA e ela dizia "não entendi"
         r = await rota("Conecta no meu computador e fecha o WhatsApp.")
-        assert r.reply == "Conectei no seu computador. Fechei o WhatsApp.", r.reply
+        # 19/12: a Kora fala só a resposta do Orla, e o pedido solto não liga o modo livre nem o modo conversa
+        assert r.reply == "Fechei o WhatsApp.", r.reply
         assert pedidos == ["fecha o WhatsApp"], pedidos
-        assert hub.sessao and hub.livre
-        assert r.acoes == [{"tipo": "conversa", "ligar": True, "segundos": 180, "livre": True}]
+        assert hub.sessao and not hub.livre
+        assert r.acoes == [], r.acoes
         # já conectada: só a resposta do Orla
         r = await rota("Kora, conecta no Orla e abre o Safari")
         assert r.reply == "Fechei o WhatsApp." and pedidos[-1] == "abre o Safari", (r.reply, pedidos)
@@ -316,7 +317,7 @@ def test_conectada_sem_modo_livre_manda_pedido_do_mac() -> None:
         await hub.definir_sessao(True, "voz")
         assert not hub.livre
         r = await rota("Kora, minimiza o Chrome")
-        assert r.reply == "Pronto." and pedidos == ["minimiza o Chrome"] and hub.livre, (r.reply, pedidos)
+        assert r.reply == "Pronto." and pedidos == ["minimiza o Chrome"] and not hub.livre, (r.reply, pedidos)
         await hub.definir_livre(False, "voz")
         r = await rota("manda uma mensagem no WhatsApp pra Ana dizendo que já chego")
         assert pedidos[-1] == "manda uma mensagem no WhatsApp pra Ana dizendo que já chego", pedidos
@@ -339,11 +340,11 @@ def test_ferramenta_usar_computador() -> None:
     async def t():
         limpar()
         r = await router.COMPUTADOR_TOOL.handler({"pedido": "abre o Finder"})
-        assert r == pc.APP_FECHADO
+        assert r == pc.SEM_PAREAR
         await orla(responde=lambda texto: f"Feito: {texto}.")
         await hub.definir_sessao(True, "voz")
         r = await router.COMPUTADOR_TOOL.handler({"pedido": "abre o Finder"})
-        assert r == "Feito: abre o Finder." and hub.livre
+        assert r == "Feito: abre o Finder." and not hub.livre   # 19/12: não liga o modo livre
         assert router.COMPUTADOR_TOOL.speak_result
         assert (await router.COMPUTADOR_TOOL.handler({})).startswith("Faltou")
     rodar(t())
@@ -366,7 +367,7 @@ def test_duas_acoes_numa_frase() -> None:
         # "conecta … e …" não é dividido: o Orla faz em passos
         await orla(responde=lambda texto: "Ok.")
         r = await rota("conecta no meu computador e abre o Chrome e pesquisa eJPT")
-        assert r.reply == "Conectei no seu computador. Ok.", r.reply
+        assert r.reply == "Ok.", r.reply
     rodar(t())
 
 

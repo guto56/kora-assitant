@@ -33,7 +33,7 @@ Mensagens (JSON, uma por quadro do WebSocket):
                    | desvincular | livre{ativo,motivo?} | resposta{id,texto} | atividade
   servidor -> app: ok{aparelho,nome,sessao,livre} | token_invalido | codigo{codigo,expira_em} | codigo_cancelado
                    | pareado{token,aparelho} | sessao{ativa,origem} | pong | desvinculado | erro{d}
-                   | livre{ativo,origem} | pedido{id,texto} | parar{}
+                   | livre{ativo,origem} | pedido{id,texto,livre} | parar{}
 """
 from __future__ import annotations
 
@@ -89,6 +89,7 @@ class Conexao:
     codigo: str = ""
     expira: float = 0.0
     pode: frozenset[str] = frozenset()   # o que o app sabe fazer além de mostrar a conexão ("pedido")
+    apresentou: bool = False           # disse quem é (oi/parear): um Orla aberto, mesmo sem pareamento
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def mandar(self, msg: dict[str, Any]) -> bool:
@@ -139,11 +140,30 @@ class Hub:
     def pareados(self) -> int:
         return len(self.aparelhos())
 
+    def sem_pareamento(self) -> list[Conexao]:
+        """Apps abertos que disseram quem são mas não estão pareados (19/12: o Orla sem token, depois que o token
+        mudou para o segredos.dat, ficava calado e a Kora dizia "o Orla não está aberto")."""
+        return [c for c in self.conexoes if c.apresentou and not c.aparelho]
+
+    def situacao(self) -> str:
+        """Como está a ligação, para a frase certa: "online" (Orla pareado e aberto), "sem_par" (nenhum pareamento
+        que valha: nada pareado ou um Orla aberto sem pareamento), "fechado" (pareado, Orla fechado) ou "antigo"
+        (pareado e aberto, mas é um app que não faz pedidos)."""
+        if self.executores():
+            return "online"
+        if self.online():
+            return "antigo"
+        if not self.pareados() or self.sem_pareamento():
+            return "sem_par"
+        return "fechado"
+
     def resumo(self) -> dict[str, Any]:
         online = {c.aparelho for c in self.online()}
         return {
             "pareados": self.pareados(),
             "online": len(online),
+            "sem_pareamento": len(self.sem_pareamento()),
+            "situacao": self.situacao(),
             "sessao": self.sessao,
             "livre": self.livre,
             "livre_fim": self.livre_fim,
@@ -202,6 +222,11 @@ class Hub:
         self.erros = 0
         aparelho = secrets.token_hex(8)
         token = secrets.token_urlsafe(32)
+        # 19/12: parear de novo o mesmo Mac deixava o pareamento velho na lista, "offline" para sempre
+        online = {c.aparelho for c in self.online()}
+        for velho, a in list(self.aparelhos().items()):
+            if a.get("nome") == achado.nome and velho not in online:
+                self.aparelhos().pop(velho, None)
         self.aparelhos()[aparelho] = {"nome": achado.nome, "token": _hash(token),
                                       "criado": time.strftime("%Y-%m-%dT%H:%M:%S")}
         self._salvar()
@@ -303,7 +328,8 @@ class Hub:
         self.atividade()
         self._ocupado += 1
         try:
-            if not await execs[0].mandar({"t": "pedido", "id": pid, "texto": texto}):
+            # "livre": o Orla sabe se é um pedido solto (desliga o modo livre dele ao terminar) ou do modo livre
+            if not await execs[0].mandar({"t": "pedido", "id": pid, "texto": texto, "livre": self.livre}):
                 return ""
             try:
                 return await asyncio.wait_for(asyncio.shield(fut), espera)
@@ -450,13 +476,15 @@ class Hub:
             await con.mandar({"t": "pong"})
         elif tipo == "oi":
             con.nome = _limpa_nome(msg.get("nome"))
+            con.pode = _pode(msg.get("pode"))
+            con.apresentou = True
             aparelho = self._por_token(str(msg.get("token") or ""))
             if not aparelho:
+                # sem token (ou token velho): o app continua aberto, sem pareamento, e a Kora sabe dizer isso
                 con.aparelho = ""
                 await con.mandar({"t": "token_invalido"})
                 return
             con.aparelho, con.codigo = aparelho, ""
-            con.pode = _pode(msg.get("pode"))
             a = self.aparelhos()[aparelho]
             if a.get("nome") != con.nome:
                 a["nome"] = con.nome
@@ -464,6 +492,7 @@ class Hub:
             await con.mandar({"t": "ok", "aparelho": aparelho, "nome": con.nome, "sessao": self.sessao,
                               "livre": self.livre and "pedido" in con.pode})
         elif tipo in ("parear", "novo_codigo"):
+            con.apresentou = True
             if msg.get("nome"):
                 con.nome = _limpa_nome(msg.get("nome"))
             if "pode" in msg:
