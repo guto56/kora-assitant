@@ -10,7 +10,9 @@ Pareamento, como uma TV com o app do celular:
   4. O servidor cria um token, guarda só o hash dele em .kora/computador.json e manda o token pelo
      mesmo WebSocket. O app guarda no Keychain e usa nas próximas vezes ({"t":"oi","token":...}).
 
-Errar o código MAX_TENTATIVAS vezes cancela todos os códigos abertos (o app pede outro sozinho).
+Errar o código MAX_TENTATIVAS vezes cancela todos os códigos abertos (codigo_cancelado: o Orla volta ao "Parear" e
+a pessoa pede outro código lá; ele não pede sozinho). O Orla não usa novo_codigo, sessao nem o ping daqui (usa o
+ping do próprio WebSocket a cada 15 s).
 
 "Kora, conecta no meu computador" liga a sessão (kora/skills/computador.py): o app acende o mascote
 e mostra a ilha "Kora conectada". "Kora, desconecta" desliga. O menu do app e o site também ligam e
@@ -22,6 +24,9 @@ vira um pedido{id,texto} para o Orla, que faz na tela e devolve resposta{id,text
 Esc duas vezes, tempo). Só apps que dizem pode:["pedido"] no oi/parear recebem pedidos.
 Tempo (18/12, igual ao Orla e à caixinha): desliga sozinho com LIVRE_PARADO_S sem pedido (o Orla manda
 atividade{} enquanto a pessoa pede direto a ele ou ele ainda está fazendo) e no máximo LIVRE_MAX_S depois de ligar.
+Resposta atrasada (19/12): pedido que passa dos ESPERA_RESPOSTA_S continua no Mac; a Kora diz que ainda está fazendo e,
+quando a resposta chega, guarda em `avisos` (vai no /api/health) e a caixinha fala sozinha (POST /api/aviso/{id}/falar).
+Enquanto isso o pedido conta como em andamento (`ocupado`), para o minuto parado e os 3 minutos não cortarem no meio.
 
 Mensagens (JSON, uma por quadro do WebSocket):
   app -> servidor: oi{token,nome,versao,pode} | parear{nome,pode} | novo_codigo | sessao{ativa} | ping
@@ -58,6 +63,8 @@ ESPERA_RESPOSTA_S = 45         # quanto a Kora espera o Orla terminar antes de d
 LIVRE_PARADO_S = 60            # modo livre: 1 minuto sem pedido desliga
 LIVRE_MAX_S = 180              # modo livre: no máximo 3 minutos ligado (como o modo conversa da caixinha)
 LIVRE_FREIO_S = 300            # pedido em andamento passa dos 3 minutos e termina, mas não dos 5 (como no Orla)
+AVISO_VALE_S = 600             # resposta que chegou depois dos 45 s: a caixinha fala em até 10 minutos
+MAX_AVISOS = 3
 
 
 def _agora() -> float:
@@ -106,6 +113,8 @@ class Hub:
         self.erros = 0
         self._dados: dict[str, Any] | None = None
         self._esperando: dict[str, asyncio.Future] = {}
+        self._atrasados: dict[str, float] = {}   # pedidos que passaram dos 45 s e o Orla ainda está fazendo
+        self.avisos: list[dict[str, Any]] = []   # respostas atrasadas que a caixinha ainda vai falar
 
     # ------------------------------------------------------------ guardado (.kora/computador.json)
     def _carregar(self) -> dict[str, Any]:
@@ -138,6 +147,7 @@ class Hub:
             "sessao": self.sessao,
             "livre": self.livre,
             "livre_fim": self.livre_fim,
+            "avisos": [{"id": a["id"], "texto": a["texto"]} for a in self.avisos_validos()],
             "aparelhos": [{"id": i, "nome": a.get("nome", "Mac"), "online": i in online,
                            "pareado_em": a.get("criado", "")} for i, a in self.aparelhos().items()],
         }
@@ -252,6 +262,8 @@ class Hub:
                 self.livre_fim = "sem_orla"
             self.livre = False
             self._largar_pedidos()
+        if not self.executores():
+            self._atrasados.clear()        # o Orla fechou: o que estava fazendo não volta mais
 
     # ------------------------------------------------------------ modo livre (Orla)
     async def definir_livre(self, ativo: bool, origem: str = "voz", menos: Conexao | None = None) -> int:
@@ -296,11 +308,47 @@ class Hub:
             try:
                 return await asyncio.wait_for(asyncio.shield(fut), espera)
             except asyncio.TimeoutError:
+                # o Orla continua no Mac: a resposta dele vira um aviso que a caixinha fala depois
+                self._atrasados[pid] = _agora()
                 return None
         finally:
             self._ocupado -= 1
             self.atividade()
             self._esperando.pop(pid, None)
+
+    # ------------------------------------------------------------ respostas atrasadas
+    def _atrasados_validos(self) -> dict[str, float]:
+        agora = _agora()
+        for pid, desde in list(self._atrasados.items()):
+            if agora - desde > LIVRE_FREIO_S:
+                self._atrasados.pop(pid, None)
+        return self._atrasados
+
+    def ocupado(self) -> int:
+        """Pedidos que o Orla ainda está fazendo: os que a Kora espera agora e os que passaram dos 45 s."""
+        return self._ocupado + len(self._atrasados_validos())
+
+    def avisos_validos(self) -> list[dict[str, Any]]:
+        agora = _agora()
+        self.avisos = [a for a in self.avisos if agora - a["em"] <= AVISO_VALE_S]
+        return self.avisos
+
+    def entregar_aviso(self, aid: str) -> str:
+        """A caixinha vai falar o aviso: sai da lista. "" = já foi entregue (duas abas) ou venceu."""
+        for a in self.avisos_validos():
+            if a["id"] == aid:
+                self.avisos.remove(a)
+                return a["texto"]
+        return ""
+
+    def _resposta_atrasada(self, pid: str, texto: str) -> None:
+        self._atrasados.pop(pid, None)
+        self.atividade()
+        if not texto or texto in ("Parei.", "Parei"):     # parou (Esc×2, "para"): não tem o que avisar
+            return
+        self.avisos.append({"id": pid, "texto": texto, "em": _agora()})
+        del self.avisos[:-MAX_AVISOS]
+        log.info("computador: resposta atrasada guardada para a caixinha falar")
 
     # ------------------------------------------------------------ tempo do modo livre
     def atividade(self) -> None:
@@ -314,16 +362,17 @@ class Hub:
             return ""
         agora = _agora()
         motivo = ""
+        ocupado = self.ocupado()
         if agora - self._livre_desde >= LIVRE_MAX_S:
             # 18/12: pedido em andamento termina antes de desligar (até o freio de 5 minutos)
-            if self._ocupado and agora - self._livre_desde < LIVRE_FREIO_S:
+            if ocupado and agora - self._livre_desde < LIVRE_FREIO_S:
                 return ""
             motivo = "tempo"
-        elif not self._ocupado and agora - self._livre_ultimo >= LIVRE_PARADO_S:
+        elif not ocupado and agora - self._livre_ultimo >= LIVRE_PARADO_S:
             motivo = "parado"
         if motivo:
             log.info("computador: modo livre desligado (%s)", motivo)
-            if self._ocupado:
+            if ocupado:
                 await self.parar()
             await self.definir_livre(False, motivo)
         return motivo
@@ -353,6 +402,7 @@ class Hub:
         for c in self.executores():
             await c.mandar({"t": "parar"})
         self._largar_pedidos()
+        self._atrasados.clear()
 
     def _largar_pedidos(self) -> None:
         for fut in self._esperando.values():
@@ -440,9 +490,15 @@ class Hub:
             if con.aparelho and "pedido" in con.pode:
                 self.atividade()
         elif tipo == "resposta":
-            fut = self._esperando.get(str(msg.get("id") or ""))
-            if con.aparelho and fut and not fut.done():
-                fut.set_result(" ".join(str(msg.get("texto") or "").split())[:MAX_PEDIDO])
+            pid = str(msg.get("id") or "")
+            texto = " ".join(str(msg.get("texto") or "").split())[:MAX_PEDIDO]
+            fut = self._esperando.get(pid)
+            if not con.aparelho or "pedido" not in con.pode:
+                return
+            if fut and not fut.done():
+                fut.set_result(texto)
+            elif pid in self._atrasados:
+                self._resposta_atrasada(pid, texto)
         else:
             await con.mandar({"t": "erro", "d": "não conheço esta mensagem"})
 

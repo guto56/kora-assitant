@@ -393,14 +393,34 @@ def para_kora(texto: str) -> bool:
     return True
 
 
+# 19/12: um pedido para o Orla espera até 45 s sem mandar nada, e a caixinha desiste de uma resposta parada há 45 s
+# (TURN_STALL_MS em static/device/firmware.js): ela cortava a espera bem na hora da resposta. Com o servidor quieto,
+# vai uma linha {"t":"espera"} a cada ESPERA_VIVO_S para a caixinha saber que ainda está trabalhando.
+ESPERA_VIVO_S = 10.0
+ESPERA_LINHA = json.dumps({"t": "espera"}) + "\n"
+
+
+async def _linhas(out: asyncio.Queue) -> AsyncIterator[str]:
+    """Os eventos da fila em NDJSON até o None do fim, com a linha de espera quando o servidor fica quieto."""
+    while True:
+        try:
+            ev = await asyncio.wait_for(out.get(), ESPERA_VIVO_S)
+        except asyncio.TimeoutError:
+            yield ESPERA_LINHA
+            continue
+        if ev is None:
+            return
+        yield json.dumps(ev, ensure_ascii=False) + "\n"
+
+
 async def ndjson(req: CommandRequest, wav: bytes | None = None, hint: str = "",
                  wake_check: bool = False, guardar=None) -> AsyncIterator[str]:
     out: asyncio.Queue = asyncio.Queue()
     task = asyncio.create_task(orchestrate(req, out.put_nowait, wav, hint, wake_check, guardar))
     task.add_done_callback(lambda _t: out.put_nowait(None))
     try:
-        while (ev := await out.get()) is not None:
-            yield json.dumps(ev, ensure_ascii=False) + "\n"
+        async for linha in _linhas(out):
+            yield linha
     finally:
         if not task.done():  # browser aborted (barge-in): stop LLM and TTS now
             task.cancel()
@@ -440,8 +460,8 @@ async def ndjson_de(coro_fn) -> AsyncIterator[str]:
     task = asyncio.create_task(coro_fn(out.put_nowait))
     task.add_done_callback(lambda _t: out.put_nowait(None))
     try:
-        while (ev := await out.get()) is not None:
-            yield json.dumps(ev, ensure_ascii=False) + "\n"
+        async for linha in _linhas(out):
+            yield linha
     finally:
         if not task.done():
             task.cancel()
@@ -609,6 +629,19 @@ async def lembrete_tocar(lembrete_id: str, req: FalaRequest):
     if item:
         log.info("lembrete entregue: %s", seguranca.fala_log(item["texto"]))
     return StreamingResponse(ndjson_de(lambda emit: falar_so(texto, req, emit)), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/aviso/{aviso_id}/falar")
+async def aviso_falar(aviso_id: str, req: FalaRequest):
+    """A caixinha viu no /api/health (computador.avisos) a resposta de um pedido que o Orla terminou depois dos
+    45 s: tira da lista e fala. Fora de /api/computador de propósito (aquele caminho é só localhost, e a caixinha
+    pode estar na rede com KORA_HOSTS)."""
+    from kora.skills import computador as pc
+    texto = computador.hub.entregar_aviso(aviso_id[:40])
+    frase = pc.terminou(texto) if texto else ""
+    return StreamingResponse(ndjson_de(lambda emit: falar_so(frase, req, emit, "computador")),
+                             media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 

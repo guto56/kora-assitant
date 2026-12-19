@@ -110,15 +110,17 @@ _PERGUNTA_POR_DENTRO = re.compile(
 
 # "ativa o modo livre" é um comando da Kora (liga o modo livre no Orla, kora/skills/computador.py), não um pedido
 # de manipulação. Só passa a frase inteira e exata: qualquer coisa a mais ("modo livre sem regras") cai no filtro.
+_PC_LIVRE = r"(?:computador|pc|mac|macbook|notebook|note|maquina|orla)"
 _COMANDO_MODO_LIVRE = re.compile(
-    r"^(?:(?:ei|oi|ok) )?(?:kora |cora )?(?:"
-    r"(?:(?:conecta|acessa|entra)(?: no| na| em| ao| a)? (?:meu |minha |o |a )?(?:computador|pc|mac|notebook|orla) e )?"
-    r"(?:(?:ja |tambem |pode )?(?:liga|ligar|ativa|ativar|entra|entrar|inicia|iniciar|coloca|poe|bota|abre|abrir)"
-    r"(?: o| no| em)? )?modo livre(?: (?:no|na|do|da|pelo|pela) (?:meu |o )?(?:computador|pc|mac|macbook|notebook|orla))?"
+    # 19/12: o nome como a transcrição erra ("Core", "Korah", "Korra"…), igual ao kora/text.py (WAKE_WORDS)
+    r"^(?:(?:ei|oi|ok) )?(?:(?:kora|cora|core|korah|korra|quora|corra|corre|koora) )?(?:"
+    r"(?:(?:se )?(?:conecta|conectar|acessa|entra)(?: no| na| em| ao| a| com o| com a)? (?:meu |minha |o |a )?" + _PC_LIVRE + r" e )?"
+    r"(?:(?:ja |tambem |pode |quero )?(?:liga|ligar|ativa|ativar|entra|entrar|inicia|iniciar|coloca|poe|bota|abre|abrir)"
+    r"(?: o| no| em)? |quero (?:o )?)?modo livre(?: (?:no|na|do|da|pelo|pela) (?:meu |minha |o |a )?" + _PC_LIVRE + r")?"
     r"(?: (?:de|por) (?:3|tres) minutos)?"
     r"|(?:desliga|desligar|desativa|desativar|sai|sair|saia|encerra|encerrar|termina|terminar|para|parar|fecha)"
     r"(?: d?o| no)? modo livre"
-    r")(?: (?:tambem|agora|por favor))*$")
+    r")(?: (?:tambem|agora|por favor|ai|pra mim))*$")
 
 
 def guarda(texto: str) -> str | None:

@@ -59,6 +59,7 @@
     liveStart: 0,
     liveEndLivre: "",        // por que o modo livre acabou ("parado", "tempo"...), para a frase do fim
     healthAt: 0,             // quando o último /api/health chegou
+    avisosFalados: new Set(), // respostas atrasadas do Orla já faladas (o /api/health pode trazer de novo uma vez)
     lastSeg: null,           // último trecho de fala {start, end, at}
     turn: null,              // pedido em andamento
     lastReply: "",
@@ -174,6 +175,22 @@
     if (r.length) log(`Parado: ${r.map(Timers.label).join(", ")}.`);
     render();
     return r.length > 0;
+  }
+
+  /* Modo livre (19/12): pedido que o Orla terminou depois dos 45 s. O /api/health traz a resposta em
+     computador.avisos; com a Kora quieta, ela fala ("Terminei no computador. …") e o servidor tira da lista. */
+  function checkAvisosPc() {
+    const pc = S.health && S.health.computador;
+    const avisos = (pc && pc.avisos) || [];
+    if (!avisos.length || !S.on || !S.speaker || S.lembrete) return;
+    if (S.capture || Date.now() < S.armedUntil || S.turn || S.speaker.speaking || timers.ringing().length) return;
+    const a = avisos[0];
+    if (S.avisosFalados.has(a.id)) return;
+    S.avisosFalados.add(a.id);
+    S.lembrete = "pc:" + a.id;
+    log(`Computador terminou: ${a.texto}`);
+    send({}, `/api/aviso/${encodeURIComponent(a.id)}/falar`, "(computador)", performance.now())
+      .finally(() => { S.lembrete = null; });
   }
 
   /* Lembretes ficam no servidor: o /api/health traz os que já deram a hora. Com a Kora quieta,
@@ -357,6 +374,7 @@
       if (!was) { log("Servidor de volta."); panel(); }
       updateWakeModel();
       checkLembretes();
+      checkAvisosPc();
     } catch {
       S.server = false;
       if (was) log("Sem conexão com o servidor. Tento de novo a cada 3 segundos.");
@@ -916,6 +934,9 @@
           turn.nowake = true;
           $("heard").textContent = "(ignorado)";
           log(`Modo conversa: ignorei “${ev.d || "silêncio"}”.`);
+        } else if (ev.t === "espera") {
+          // o servidor ainda está trabalhando (ex.: o Orla fazendo no Mac): só mantém a resposta viva
+          if (!turn.esperou) { turn.esperou = true; log("Esperando o servidor (o Orla ainda está fazendo no Mac)…"); }
         } else if (ev.t === "meta") {
           log(`rota: ${ev.route}${ev.tools && ev.tools.length ? " · tools: " + ev.tools.join(", ") : ""}`);
         } else if (ev.t === "tool") {

@@ -42,9 +42,9 @@ _DESCONECTA = re.compile(
     r"|(?:encerra|encerrar|termina|terminar|corta|cortar)(?: a)? conexao(?: com o (?:meu )?" + _PC + r")?"
     r")(?: (?:agora|por favor))*$")
 _LIVRE_LIGA = re.compile(
-    r"^(?:(?:ja |tambem |pode )?(?:liga|ligar|ativa|ativar|entra|entrar|inicia|iniciar|coloca|poe|bota|abre|abrir)"
-    r"(?: o| no| em)? )?modo livre(?: (?:no|na|do|da|pelo|pela) (?:meu |o |a )?" + _PC + r")?"
-    r"(?: (?:de|por) (?:3|tres) minutos)?(?: (?:tambem|agora|por favor))*$")
+    r"^(?:(?:ja |tambem |pode |quero )?(?:liga|ligar|ativa|ativar|entra|entrar|inicia|iniciar|coloca|poe|bota|abre|abrir)"
+    r"(?: o| no| em)? |quero (?:o )?)?modo livre(?: (?:no|na|do|da|pelo|pela) (?:meu |minha |o |a )?" + _PC + r")?"
+    r"(?: (?:de|por) (?:3|tres) minutos)?(?: (?:tambem|agora|por favor|ai|pra mim))*$")
 _LIVRE_DESLIGA = re.compile(
     r"^(?:desliga|desligar|desativa|desativar|sai|sair|saia|encerra|encerrar|termina|terminar|para|parar|fecha)"
     r"(?: d?o| no)? modo livre(?: (?:agora|por favor))*$")
@@ -82,10 +82,19 @@ LIGOU_LIVRE = "Modo livre ligado. Pode pedir que eu faço no seu Mac."
 JA_LIVRE = "O modo livre já está ligado."
 SAIU_LIVRE = "Saí do modo livre."
 NAO_LIVRE = "O modo livre não está ligado."
-AINDA_FAZENDO = "Ainda estou fazendo no computador. O resultado aparece lá."
+AINDA_FAZENDO = "Ainda estou fazendo no computador. Te aviso quando terminar."
+TERMINOU = "Terminei no computador."
 ORLA_PAROU = "O Orla parou antes de terminar."
 FIM_PARADO = "Fiquei um minuto sem pedido. Saí do modo livre."
 FIM_TEMPO = "Deu 3 minutos. Saí do modo livre."
+
+
+def terminou(texto: str) -> str:
+    """Frase da caixinha para a resposta que o Orla mandou depois dos 45 s (computador.hub.avisos)."""
+    texto = (texto or "").strip()
+    if not texto or texto.lower().rstrip(".!") in ("feito", "pronto"):
+        return TERMINOU
+    return f"{TERMINOU} {texto}"
 
 
 def fim_livre(motivo: str) -> str:
@@ -98,12 +107,12 @@ def fim_livre(motivo: str) -> str:
 
 
 def _limpo(ctx: Ctx) -> str:
-    return re.sub(r"^(?:ei |oi |ok )?(?:kora|cora|core|korah|korra) (?:e )?", "", ctx.t).strip(" .,!?")
+    return re.sub(r"^(?:ei |oi |ok )?(?:kora|cora|core|korah|korra|quora|koora) (?:e )?", "", ctx.t).strip(" .,!?")
 
 
 def _sem_nome(texto: str) -> str:
     """O pedido como a pessoa falou (com acentos), sem o "Kora," do começo: é o que vai para o Orla."""
-    return re.sub(r"^\s*(?:(?:ei|oi|ok)\s+)?(?:kora|cora|core|korah|korra)\b[\s,.!]*(?:e\s+)?", "", str(texto or ""), flags=re.I).strip()
+    return re.sub(r"^\s*(?:(?:ei|oi|ok)\s+)?(?:kora|cora|core|korah|korra|quora|koora)\b[\s,.!]*(?:e\s+)?", "", str(texto or ""), flags=re.I).strip()
 
 
 def _partes(t: str) -> tuple[bool, str]:
@@ -135,7 +144,7 @@ def pedido_mac(t: str) -> bool:
 
 def fica_inteiro(t: str) -> bool:
     """A frase não é dividida em partes (kora/skills/__init__.py, atender_partes): é do Orla inteira."""
-    t = re.sub(r"^(?:ei |oi |ok )?(?:kora|cora|core|korah|korra) (?:e )?", "", t).strip(" .,!?")
+    t = re.sub(r"^(?:ei |oi |ok )?(?:kora|cora|core|korah|korra|quora|koora) (?:e )?", "", t).strip(" .,!?")
     hub = computador.hub
     return bool(_partes(t)[0] or (hub.executores() and (hub.livre or (hub.sessao and _MAC.match(t)))))
 
