@@ -527,6 +527,9 @@
     const speech = !!(S.seg && S.seg.active);
     if (bars.speech !== speech) { bars.speech = speech; $("vadBar").classList.toggle("speech", speech); }
     setBar("micBar", Math.min(100, Math.round(Math.sqrt(S.mic ? S.mic.level : 0) * 220)));
+    // o miolo do anel acompanha a voz (só enquanto ela ouve um pedido)
+    const lvl = S.capture ? Math.round(Math.min(1, bars.micBar / 100) * 20) / 20 : 0;
+    if (bars.lvl !== lvl) { bars.lvl = lvl; const o = $("orbe"); if (o) o.style.setProperty("--lvl", lvl); }
   }
 
   function onSpeechStart(ev) {
@@ -963,6 +966,7 @@
         turn.ms = done.ms || {};
         showLatency(turn);
         log("Kora: " + done.reply);
+        window.dispatchEvent(new CustomEvent("kora:turno", { detail: { voce: turn.user, kora: done.reply } }));
       }
     } catch (e) {
       if (e.name !== "AbortError") {
@@ -1170,17 +1174,33 @@
     const info = $("pcInfo"), lista = $("pcLista");
     if (!info || !lista) return;
     const c = S.computador;
-    if (!c) { info.textContent = "Sem resposta do servidor."; lista.innerHTML = ""; return; }
-    info.textContent = !c.pareados ? "Nenhum Mac vinculado ainda."
-      : c.sessao ? "Kora conectada no computador."
-      : c.online ? "App aberto, Kora não conectada agora."
-      : "App fechado no Mac.";
-    lista.innerHTML = c.aparelhos.map((a) => {
+    const card = $("pc"), sub = $("pcSub");
+    if (!c) {
+      info.textContent = "Sem resposta do servidor."; lista.innerHTML = ""; lista.dataset.html = "";
+      if (card) card.dataset.estado = "erro";
+      if (sub) sub.textContent = "";
+      return;
+    }
+    const livre = !!(S.health && S.health.computador && S.health.computador.livre);
+    info.textContent = !c.pareados ? "Nenhum Mac vinculado"
+      : c.sessao && livre ? "Modo livre ligado"
+      : c.sessao ? "Conectada ao Mac"
+      : c.online ? "Orla aberto no Mac"
+      : "Orla fechado no Mac";
+    if (sub) sub.textContent = !c.pareados ? "Vincule abaixo para a Kora pedir coisas ao Orla."
+      : c.sessao && livre ? "Tudo o que você falar vai para o Orla. Diga “para” para sair."
+      : c.sessao ? "Diga “Kora, ativa o modo livre” para pedir coisas no Mac."
+      : c.online ? "Diga “Kora, conecta no meu computador”."
+      : "Abra o Orla no Mac para conectar.";
+    if (card) card.dataset.estado = !c.pareados ? "nenhum" : c.sessao && livre ? "livre" : c.sessao ? "sessao" : c.online ? "aberto" : "fechado";
+    const html = c.aparelhos.map((a) => {
       const cls = c.sessao && a.online ? "dot sessao" : a.online ? "dot on" : "dot";
       const estado = c.sessao && a.online ? "conectada" : a.online ? "aberto" : "fechado";
       return `<li><i class="${cls}"></i><span class="nome">${esc(a.nome)} <small>(${estado})</small></span>
-        <button data-pc="desvincular" data-id="${esc(a.id)}" data-confirm="Toque de novo">Desvincular</button></li>`;
+        <button data-pc="desvincular" data-id="${esc(a.id)}" data-confirm="Toque de novo" aria-label="Desvincular ${esc(a.nome)}">Desvincular</button></li>`;
     }).join("") + (c.online ? `<li><button data-pc="sessao" data-ativa="${c.sessao ? "" : "1"}">${c.sessao ? "Desconectar" : "Conectar agora"}</button></li>` : "");
+    // redesenha só se mudou (roda a cada 3 s: não pode apagar o "Toque de novo" nem o foco)
+    if (lista.dataset.html !== html) { lista.innerHTML = html; lista.dataset.html = html; }
   }
 
   function pcMsg(texto, tipo) {
@@ -1255,7 +1275,8 @@
     else if (id) { timers.cancel([id]); render(); }
   };
   window.addEventListener("keydown", (e) => {
-    if (e.target.closest && e.target.closest("select,input,textarea")) return;
+    // em botões, links e campos o espaço é deles (senão o botão focado disparava duas vezes)
+    if (e.target.closest && e.target.closest("select,input,textarea,button,a,summary")) return;
     if (e.code === "Space") { e.preventDefault(); action(); }
     if (e.key === "m") toggleMute();
   });
