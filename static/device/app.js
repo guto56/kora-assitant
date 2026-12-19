@@ -33,14 +33,37 @@
   }
 
   /* ------------------------------------------------------------ estado do Mac (Orla) e da conexão */
+  // A única tabela de textos do estado do Mac: chip do Início, cartão do Início, aba Computador.
+  const TEXTOS_PC = {
+    nenhum:  { chip: "Mac não vinculado", titulo: "Nenhum Mac vinculado", texto: "Vincule o Orla para a Kora pedir coisas no Mac." },
+    fechado: { chip: "Orla fechado", titulo: "Orla fechado no Mac", texto: "Abra o Orla no Mac para conectar." },
+    aberto:  { chip: "Orla aberto", titulo: "Orla aberto no Mac", texto: "Diga “Kora, conecta no meu computador”." },
+    sessao:  { chip: "Conectada ao Mac", titulo: "Conectada ao Mac", texto: "Diga “Kora, ativa o modo livre” para pedir coisas no Mac." },
+    livre:   { chip: "Modo livre", titulo: "Modo livre ligado", texto: "O que você falar, o Orla faz. Diga “para” para sair." },
+    erro:    { chip: "", titulo: "Sem resposta do servidor", texto: "Tentando de novo…" },
+  };
+  const CLASSE_PC = { livre: "livre", sessao: "sessao", aberto: "on" };
   function estadoPc() {
-    const h = K.S.health, pc = (h && h.computador) || null;
-    if (!pc) return null;
-    if (!pc.pareados) return { id: "nenhum", chip: "Mac não vinculado", texto: "Vincule o Orla para pedir coisas no Mac" };
-    if (!pc.online) return { id: "fechado", chip: "Orla fechado", texto: "Orla fechado no Mac" };
-    if (pc.sessao && pc.livre) return { id: "livre", chip: "Modo livre", texto: "Modo livre: o que você falar, o Orla faz" };
-    if (pc.sessao) return { id: "sessao", chip: "Conectada ao Mac", texto: "Conectada. Diga “ativa o modo livre”" };
-    return { id: "aberto", chip: "Orla aberto", texto: "Orla aberto. Diga “conecta no meu computador”" };
+    const h = K.S.health;
+    const pc = (h && h.computador) || K.S.computador;
+    let id;
+    if (!pc) id = "erro";
+    else if (!pc.pareados) id = "nenhum";
+    else if (!pc.online) id = "fechado";
+    else if (pc.sessao && h && h.computador && h.computador.livre) id = "livre";
+    else if (pc.sessao) id = "sessao";
+    else id = "aberto";
+    return { id, ...TEXTOS_PC[id] };
+  }
+
+  // aba Computador (o firmware chama ao atualizar a lista de Macs; aqui também, a cada segundo)
+  function desenhaPc() {
+    const pc = estadoPc();
+    const card = $("pc");
+    if (card.dataset.estado === pc.id) return;
+    card.dataset.estado = pc.id;
+    $("pcInfo").textContent = pc.titulo;
+    $("pcSub").textContent = pc.texto;
   }
 
   let chipsHtml = "";
@@ -48,23 +71,22 @@
     const pc = estadoPc();
     const chips = [];
     if (!K.S.server) chips.push('<span class="chip aviso"><i></i>Sem conexão</span>');
-    if (pc) {
-      const cls = { livre: "livre", sessao: "sessao", aberto: "ok" }[pc.id] || "";
-      chips.push(`<a class="chip ${cls}" href="#computador" aria-label="Computador: ${esc(pc.chip)}"><i></i>${esc(pc.chip)}</a>`);
+    if (pc.chip) {
+      chips.push(`<a class="chip ${CLASSE_PC[pc.id] === "on" ? "ok" : CLASSE_PC[pc.id] || ""}" href="#computador" aria-label="Computador: ${esc(pc.chip)}"><i></i>${esc(pc.chip)}</a>`);
     }
     const html = chips.join("");
     if (html !== chipsHtml) { $("chips").innerHTML = html; chipsHtml = html; }
 
     const mini = $("pcMini");
-    const id = pc ? pc.id : "";
-    if (mini.dataset.estado !== id) {
-      mini.dataset.estado = id;
-      $("pcMiniTexto").textContent = pc ? pc.texto : "Sem resposta do servidor";
-      $("pcMiniTitulo").textContent = pc && pc.id === "livre" ? "Modo livre ligado" : "Computador";
-      const ponto = $("abaPcPonto");
-      ponto.className = "aba-ponto " + ({ livre: "livre", sessao: "sessao", aberto: "on" }[id] || "");
+    if (mini.dataset.estado !== pc.id) {
+      mini.dataset.estado = pc.id;
+      $("pcMiniTitulo").textContent = pc.id === "livre" || pc.id === "sessao" ? pc.titulo : "Computador";
+      $("pcMiniTexto").textContent = pc.id === "livre" || pc.id === "sessao" ? pc.texto : pc.titulo;
+      $("abaPcPonto").className = "aba-ponto " + (CLASSE_PC[pc.id] || "");
     }
+    desenhaPc();
   }
+  window.KoraUI = { estadoPc, desenhaPc };
 
   /* ------------------------------------------------------------ atividade (fica só neste navegador) */
   const CHAVE = "kora.atividade";
@@ -75,7 +97,19 @@
     const itens = [...lerAtividade(), { v: String(voce || ""), k: String(kora), t: Date.now() }].slice(-100);
     try { localStorage.setItem(CHAVE, JSON.stringify(itens)); } catch { /* cheio: tudo bem */ }
     if (!$("v-atividade").hidden) desenhaAtividade();
+    desenhaRecentes();
   });
+
+  function desenhaRecentes() {
+    const itens = lerAtividade().slice(-3).reverse();
+    $("recentesCartao").hidden = !itens.length;
+    $("recentes").innerHTML = itens.map((i) => {
+      const hora = new Date(i.t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+      const sistema = /^\(.*\)$/.test(i.v.trim());
+      const voce = sistema ? i.v.trim().slice(1, -1).replace(/^./, (c) => c.toUpperCase()) : i.v;
+      return `<li><span class="rec-voce">${esc(voce)}</span><span class="rec-kora">${esc(i.k)}</span><time>${hora}</time></li>`;
+    }).join("");
+  }
 
   function dia(t) {
     const d = new Date(t), hoje = new Date();
@@ -110,6 +144,7 @@
     b.dataset.armed = ""; b.textContent = "Apagar";
     localStorage.removeItem(CHAVE);
     desenhaAtividade();
+    desenhaRecentes();
   };
 
   /* ------------------------------------------------------------ escrever um pedido */
@@ -125,11 +160,15 @@
       return;
     }
     input.value = "";
-    K.send({ text: texto, conversa: false }, "/api/kora", texto, performance.now());
+    // no modo conversa/livre o texto vai pelo mesmo caminho da fala (conversa: true; com o modo livre,
+    // o servidor manda para o Orla), como o firmware faz com a fala sem "Kora"
+    const conversa = K.S.liveUntil > Date.now();
+    K.send({ text: texto, conversa }, "/api/kora", texto, performance.now());
   };
 
   saudacao();
   desenhaEstado();
+  desenhaRecentes();
   setInterval(desenhaEstado, 1000);
   setInterval(saudacao, 60000);
 })();

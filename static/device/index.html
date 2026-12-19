@@ -15,6 +15,7 @@
   <symbol id="i-atividade" viewBox="0 0 24 24"><path d="M4 5h16M4 12h10M4 19h13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
   <symbol id="i-mac" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 20h8M12 16v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
   <symbol id="i-ajustes" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="16" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="8" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
   <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M9 9v2a3 3 0 0 0 5.1 2.1M15 10V6a3 3 0 0 0-5.7-1.3M5.5 11a6.5 6.5 0 0 0 10.6 5M18.5 11a6.4 6.4 0 0 1-.6 2.7M12 17.5V21M3 3l18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
   <symbol id="i-menos" viewBox="0 0 24 24"><path d="M6 12h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="i-mais" viewBox="0 0 24 24"><path d="M6 12h12M12 6v12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
@@ -52,8 +53,8 @@
           <p class="status" id="status" role="status" aria-live="polite">Ligando…</p>
           <div class="controles" role="group" aria-label="Botões da caixinha">
             <button class="ctl" id="volDown" aria-label="Diminuir volume" title="Volume −"><svg aria-hidden="true"><use href="#i-menos"/></svg></button>
-            <button class="ctl" id="mute" aria-label="Desligar microfone (M)" title="Microfone (M)"><svg aria-hidden="true"><use href="#i-mic-off"/></svg></button>
-            <button class="ctl ctl-acao" id="action" aria-label="Falar com a Kora ou parar (espaço)" title="Falar ou parar (espaço)"><span aria-hidden="true"></span></button>
+            <button class="ctl" id="mute" aria-pressed="false" aria-label="Desligar microfone (M)" title="Desligar microfone (M)"><svg class="mic-ligado" aria-hidden="true"><use href="#i-mic"/></svg><svg class="mic-mudo" aria-hidden="true"><use href="#i-mic-off"/></svg></button>
+            <button class="ctl ctl-acao" id="action" aria-label="Falar com a Kora ou parar (espaço)" title="Falar ou parar (espaço)"><svg class="acao-mic" aria-hidden="true"><use href="#i-mic"/></svg><span class="acao-parar" aria-hidden="true"></span></button>
             <button class="ctl" id="volUp" aria-label="Aumentar volume" title="Volume +"><svg aria-hidden="true"><use href="#i-mais"/></svg></button>
             <span class="vol" aria-live="polite"><span class="vol-txt">Volume</span> <b id="volLabel">8</b></span>
           </div>
@@ -81,9 +82,13 @@
             <svg class="seta" aria-hidden="true"><use href="#i-seta"/></svg>
           </a>
 
-          <p class="dica">Diga “Kora” e o pedido. <kbd>Espaço</kbd> fala ou para, <kbd>M</kbd> liga e desliga o microfone.</p>
+          <div class="cartao recentes" id="recentesCartao" hidden>
+            <div class="recentes-topo"><h2 class="cartao-titulo">Recentes</h2><a href="#atividade" class="ver-tudo">Ver tudo</a></div>
+            <ol class="recentes-lista" id="recentes"></ol>
+          </div>
         </div>
       </div>
+      <p class="dica"><kbd>Espaço</kbd> fala ou para · <kbd>M</kbd> microfone</p>
     </section>
 
     <!-- ============================================================ Atividade -->
@@ -163,23 +168,25 @@
       <div class="grupo">
         <label class="linha"><span>Aprender com o uso</span>
           <select id="aprendSel"><option value="chrome">Sim, com o Chrome conferindo</option><option value="nuvem">Sim, só pela transcrição</option><option value="off">Não guardar nada</option></select></label>
+      </div>
+      <p class="nota grupo-nota">A Kora fica melhor em ouvir o próprio nome com o tempo. Os áudios ficam só neste computador.</p>
+
+      <details class="grupo avancado">
+        <summary class="linha"><span>Avançado</span><svg class="seta" aria-hidden="true"><use href="#i-seta"/></svg></summary>
+        <label class="linha"><span>Transcrição</span>
+          <select id="sttSel"><option value="auto">Na nuvem (áudio)</option><option value="navegador">Texto do Chrome</option></select></label>
+        <label class="linha"><span>Palavra de ativação</span>
+          <select id="engineSel"><option value="modelo">Modelo “Kora”</option><option value="chrome">Reconhecimento do Chrome</option></select></label>
         <div class="linha linha-bloco">
+          <h3>Aprendizado do “Kora”</h3>
           <div class="aprend-info" id="aprendInfo">Carregando…</div>
           <div class="botoes">
             <button class="botao" id="aprendTreinar">Treinar agora</button>
             <button class="botao" id="aprendApagar" data-confirm="Toque de novo para apagar">Apagar áudios</button>
             <button class="botao" id="aprendOriginal" data-confirm="Toque de novo para voltar">Voltar ao original</button>
           </div>
-          <p class="nota">Os trechos ficam só neste computador. Com “Chrome conferindo”, o reconhecimento do Chrome (do Google) também ouve.</p>
+          <p class="nota">Com “Chrome conferindo”, o reconhecimento do Chrome (do Google) também ouve.</p>
         </div>
-      </div>
-
-      <details class="grupo avancado">
-        <summary class="linha"><span>Avançado</span><svg class="seta" aria-hidden="true"><use href="#i-seta"/></svg></summary>
-        <label class="linha"><span>Transcrição</span>
-          <select id="sttSel"><option value="auto">Na nuvem (áudio)</option><option value="navegador">Texto do Chrome</option></select></label>
-        <label class="linha"><span>Wake word</span>
-          <select id="engineSel"><option value="modelo">Modelo “Kora”</option><option value="chrome">Reconhecimento do Chrome</option></select></label>
         <div class="linha linha-bloco">
           <div class="medidores">
             <span>Microfone</span><div class="medidor"><i id="micBar"></i></div>

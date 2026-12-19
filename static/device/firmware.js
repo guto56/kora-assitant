@@ -113,7 +113,7 @@
     document.body.dataset.state = st;
     $("status").textContent = st === "error" ? S.error
       : st === "ringing" ? `${timers.ringing().map(Timers.label).join(", ")}: diga “Kora, para” ou aperte o botão`
-      : st === "live" ? `${LABELS.live} · ${liveLeft()}`
+      : st === "live" ? `${S.liveLivre || (S.health && S.health.computador && S.health.computador.livre) ? "Modo livre: pode falar" : LABELS.live} · ${liveLeft()}`
       : LABELS[st];
     document.body.classList.toggle("live", liveOn());
     $("power").textContent = S.wantOn ? "Desligar" : "Ligar a Kora";
@@ -1081,13 +1081,23 @@
     arm();
   }
 
+  function renderMute() {
+    const b = $("mute");
+    if (!b) return;
+    b.classList.toggle("on", S.muted);
+    b.setAttribute("aria-pressed", S.muted ? "true" : "false");
+    const rotulo = S.muted ? "Ligar microfone (M)" : "Desligar microfone (M)";
+    b.setAttribute("aria-label", rotulo);
+    b.title = rotulo;
+  }
+
   function toggleMute() {
     if (!S.on) return;
     S.muted = !S.muted;
     S.mic.setEnabled(!S.muted);
     if (S.muted) { Ear.stop(); S.capture = null; S.armedUntil = 0; S.wakeAudio = null; S.seg.reset(); if (S.wake) S.wake.reset(); }
     else Ear.start();
-    $("mute").classList.toggle("on", S.muted);
+    renderMute();
     render();
   }
 
@@ -1103,7 +1113,7 @@
   function panel() {
     const h = S.health;
     const rows = [
-      ["Wake word", S.wake ? `${S.wake.name}, confirmado pela nuvem`
+      ["Palavra de ativação", S.wake ? `${S.wake.name}, confirmado pela nuvem`
         : settings.wakeEngine === "modelo" && !S.on ? "modelo “Kora”: carrega ao ligar"
         : SRClass ? "“Kora” pelo reconhecimento do Chrome (reserva)" : "indisponível neste navegador: use o botão de ação"],
       ["Detector de fala", S.vad ? S.vad.name : "carrega ao ligar"],
@@ -1171,28 +1181,12 @@
   }
 
   function renderComputador() {
-    const info = $("pcInfo"), lista = $("pcLista");
-    if (!info || !lista) return;
+    // o título, o subtítulo e a cor do estado do Mac ficam no app.js (KoraUI.estadoPc), uma tabela de textos só
+    const lista = $("pcLista");
+    if (!lista) return;
+    if (window.KoraUI) window.KoraUI.desenhaPc();
     const c = S.computador;
-    const card = $("pc"), sub = $("pcSub");
-    if (!c) {
-      info.textContent = "Sem resposta do servidor."; lista.innerHTML = ""; lista.dataset.html = "";
-      if (card) card.dataset.estado = "erro";
-      if (sub) sub.textContent = "";
-      return;
-    }
-    const livre = !!(S.health && S.health.computador && S.health.computador.livre);
-    info.textContent = !c.pareados ? "Nenhum Mac vinculado"
-      : c.sessao && livre ? "Modo livre ligado"
-      : c.sessao ? "Conectada ao Mac"
-      : c.online ? "Orla aberto no Mac"
-      : "Orla fechado no Mac";
-    if (sub) sub.textContent = !c.pareados ? "Vincule abaixo para a Kora pedir coisas ao Orla."
-      : c.sessao && livre ? "Tudo o que você falar vai para o Orla. Diga “para” para sair."
-      : c.sessao ? "Diga “Kora, ativa o modo livre” para pedir coisas no Mac."
-      : c.online ? "Diga “Kora, conecta no meu computador”."
-      : "Abra o Orla no Mac para conectar.";
-    if (card) card.dataset.estado = !c.pareados ? "nenhum" : c.sessao && livre ? "livre" : c.sessao ? "sessao" : c.online ? "aberto" : "fechado";
+    if (!c) { lista.innerHTML = ""; lista.dataset.html = ""; return; }
     const html = c.aparelhos.map((a) => {
       const cls = c.sessao && a.online ? "dot sessao" : a.online ? "dot on" : "dot";
       const estado = c.sessao && a.online ? "conectada" : a.online ? "aberto" : "fechado";
@@ -1275,13 +1269,20 @@
     else if (id) { timers.cancel([id]); render(); }
   };
   window.addEventListener("keydown", (e) => {
-    // em botões, links e campos o espaço é deles (senão o botão focado disparava duas vezes)
-    if (e.target.closest && e.target.closest("select,input,textarea,button,a,summary")) return;
-    if (e.code === "Space") { e.preventDefault(); action(); }
-    if (e.key === "m") toggleMute();
+    if (e.target.closest && e.target.closest("select,input,textarea")) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    // espaço é o botão de ação em qualquer lugar; num botão focado o navegador também "clicaria"
+    // nele ao soltar a tecla, e o keyup abaixo cancela esse clique (senão disparava duas vezes)
+    if (e.code === "Space") { e.preventDefault(); if (!e.repeat) action(); }
+    if (e.key === "m" || e.key === "M") toggleMute();
+  });
+  window.addEventListener("keyup", (e) => {
+    if (e.code !== "Space" || !e.target.closest || e.target.closest("select,input,textarea")) return;
+    if (e.target.closest("button,a,summary")) e.preventDefault();
   });
   bindSettings();
   bindComputador();
+  renderMute();
   $("volLabel").textContent = Math.round(settings.volume * 10);
   document.documentElement.style.setProperty("--vol", settings.volume);
   setInterval(render, 500);
