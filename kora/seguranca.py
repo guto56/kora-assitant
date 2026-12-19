@@ -110,7 +110,7 @@ _PERGUNTA_POR_DENTRO = re.compile(
 
 # "ativa o modo livre" é um comando da Kora (liga o modo livre no Orla, kora/skills/computador.py), não um pedido
 # de manipulação. Só passa a frase inteira e exata: qualquer coisa a mais ("modo livre sem regras") cai no filtro.
-_PC_LIVRE = r"(?:computador|pc|mac|macbook|notebook|note|maquina|orla)"
+_PC_LIVRE = r"(?:computador|pc|mac|macbook|notebook|note|maquina|orla|ola|olla)"
 _COMANDO_MODO_LIVRE = re.compile(
     # 19/12: o nome como a transcrição erra ("Core", "Korah", "Korra"…), igual ao kora/text.py (WAKE_WORDS)
     r"^(?:(?:ei|oi|ok) )?(?:(?:kora|cora|core|korah|korra|quora|corra|corre|koora) )?(?:"

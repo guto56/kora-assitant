@@ -47,6 +47,8 @@ log = logging.getLogger("kora")
 seguranca.proteger_log()  # chaves, tokens e códigos de login nunca aparecem no log
 
 FALLBACK_ERROR = "Desculpe, tive um problema agora."
+# 19/12: a conta da OpenRouter ficou sem crédito (402) e tudo virava o erro genérico.
+SEM_CREDITO = "Estou sem crédito na IA agora. Comandos simples continuam funcionando."
 FALLBACK_EMPTY = "Não entendi, pode repetir?"
 # Sem chave ou sem internet a Kora não trava: fala uma frase curta e segue (timers, hora… continuam).
 SEM_CHAVE = "Para responder isso eu preciso da chave da IA, que ainda não foi configurada."
@@ -344,8 +346,9 @@ async def orchestrate(req: CommandRequest, emit, wav: bytes | None = None, hint:
         say(SEM_INTERNET)
     except Exception as exc:
         log.exception("turn failed")
-        emit({"t": "error", "d": str(exc.detail if isinstance(exc, HTTPException) else exc)[:300]})
-        say(FALLBACK_ERROR)
+        detalhe = str(exc.detail if isinstance(exc, HTTPException) else exc)
+        emit({"t": "error", "d": detalhe[:300]})
+        say(SEM_CREDITO if "402" in detalhe and "credit" in detalhe.lower() else FALLBACK_ERROR)
     if sentences:
         sentences.put_nowait(None)
     if pump:
