@@ -10,10 +10,10 @@ livre" ou "desconecta" desligam; sozinho, desliga com 1 minuto sem pedido ou no 
 ligar, e a caixinha sai do modo conversa junto. Sem o Orla aberto, "modo livre de 3 minutos" continua sendo o
 modo conversa.
 
-Pedidos para o Mac (18/12, noite): "conecta no meu computador e fecha o WhatsApp" conecta, liga o modo livre e
-manda "fecha o WhatsApp" para o Orla. Já conectada (sem o modo livre), um pedido que é claramente do Mac (verbo
-como abre, fecha, clica, digita, manda, pesquisa + um app, site, aba, janela, arquivo…) liga o modo livre e vai
-para o Orla também. Sem isso a frase caía na IA, que não tem o computador e dizia "não entendi".
+Pedidos para o Mac (18/12, noite): "conecta no meu computador e fecha o WhatsApp" conecta e manda "fecha o
+WhatsApp" para o Orla. Já conectada (sem o modo livre), um pedido que é claramente do Mac (verbo como abre, fecha,
+clica, digita, manda, pesquisa + um app, site, aba, janela, arquivo…) vai para o Orla também. Desde 19/12 esses
+pedidos soltos não ligam o modo livre da Kora nem o modo conversa da caixinha: a Kora fala só a resposta do Orla. Sem isso a frase caía na IA, que não tem o computador e dizia "não entendi".
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from ..text import norm
 from . import Ctx, Resposta, Skill, ativa as skill_ativa, get as skill_get, restaura
 from .conversa import SEGUNDOS as CONVERSA_SEGUNDOS, ligada_agora as conversa_ligada
 
-_PC = r"(?:computador|pc|mac|macbook|notebook|note|maquina|orla)"   # "conecta no Orla" (o app do Mac) também
+_PC = r"(?:computador|pc|mac|macbook|notebook|note|maquina|orla|ola|olla|horla|orlla)"   # "conecta no Orla" (o app do Mac) também; 19/12: a transcrição ouviu "conecta no Ola"
 _CONECTA = re.compile(
     r"^(?:(?:pode|consegue|quero que voce|voce pode|da pra|preciso que voce) )?(?:se )?"
     r"(?:conecta|conectar|conecte|acessa|acessar|acesse|entra|entrar|entre|controla|controlar|controle|"
@@ -69,16 +69,15 @@ _MAC_ALVO = (r"\b(?:whatsapp|whats|zap|chrome|safari|firefox|navegador|finder|te
 _MAC = re.compile(r"^(?:(?:pode|consegue|quero que voce|preciso que voce|da pra|voce pode) )?(?:me )?" + _MAC_VERBO +
                   r"\b.*" + _MAC_ALVO)
 
-SEM_PAREAR = ("Ainda não tem computador pareado. Abra o Orla no Mac, pegue o código em Ajustes › Kora e "
-              "digite nos Ajustes da Kora.")
-APP_FECHADO = "O Orla não está aberto no computador. Abra ele e me peça de novo."
+# 19/12: sem pareamento e Orla fechado são coisas diferentes (antes os dois viravam "o Orla não está aberto")
+SEM_PAREAR = "Ainda não estou pareada com o Orla. Abra Ajustes › Kora no Orla e toque em Parear."
+APP_FECHADO = "O Orla está fechado no Mac."
+APP_ANTIGO = "Esse Orla não faz pedidos. Atualize o Orla no Mac."
 JA_CONECTADA = "Já estou conectada no seu computador."
 CONECTOU = "Conectei no seu computador."
 DESCONECTOU = "Desconectei do computador."
 NAO_CONECTADA = "Não estou conectada no computador."
-SEM_ORLA = ("O modo livre é pra eu mexer no seu Mac pelo Orla, e ele não está conectado. Abra o Orla e "
-            "pareie com a Kora em Ajustes › Kora.")
-LIGOU_LIVRE = "Modo livre ligado. Pode pedir que eu faço no seu Mac."
+LIGOU_LIVRE = "Modo livre ligado."
 JA_LIVRE = "O modo livre já está ligado."
 SAIU_LIVRE = "Saí do modo livre."
 NAO_LIVRE = "O modo livre não está ligado."
@@ -87,6 +86,12 @@ TERMINOU = "Terminei no computador."
 ORLA_PAROU = "O Orla parou antes de terminar."
 FIM_PARADO = "Fiquei um minuto sem pedido. Saí do modo livre."
 FIM_TEMPO = "Deu 3 minutos. Saí do modo livre."
+
+
+def falta() -> str:
+    """Por que o Orla não pode fazer agora: sem pareamento ou fechado ("" = pode)."""
+    sit = computador.hub.situacao()
+    return {"online": "", "sem_par": SEM_PAREAR, "antigo": APP_ANTIGO}.get(sit, APP_FECHADO)
 
 
 def terminou(texto: str) -> str:
@@ -180,31 +185,29 @@ class Computador(Skill):
         if not hub.executores():
             if not fala_antes and re.search(r"(?:de|por) (?:3|tres) minutos", t):
                 return None            # sem o Orla: "modo livre de 3 minutos" é o modo conversa, como antes
-            if fala_antes:
-                return Resposta(f"{fala_antes} Mas o modo livre precisa do Orla aberto e pareado no Mac.")
-            return Resposta(SEM_PAREAR if not hub.pareados() else SEM_ORLA)
+            return Resposta(f"{fala_antes} {falta()}".strip())
         ja = hub.livre
         if not ja:
             await hub.definir_livre(True, "voz")
         fala = JA_LIVRE if ja else LIGOU_LIVRE
         if fala_antes:
-            fala = f"{fala_antes[:-1]} e liguei o modo livre. Pode pedir que eu faço no seu Mac."
+            fala = f"{fala_antes[:-1]} e liguei o modo livre."
         acoes = []
         if skill_ativa("conversa") and not (ja and conversa_ligada(ctx)):
             # a caixinha ouve sem "Kora" pelos mesmos 3 minutos do modo livre e para junto com ele
             acoes = [{"tipo": "conversa", "ligar": True, "segundos": computador.LIVRE_MAX_S, "livre": True}]
         return Resposta(fala, acoes=acoes)
 
-    async def fazer(self, ctx: Ctx, pedido: str, fala_antes: str = "") -> Resposta:
-        """Liga o modo livre (se precisar) e manda o pedido para o Orla; a Kora fala o que ele respondeu."""
-        hub = computador.hub
-        if not hub.executores():
-            falta = SEM_PAREAR if not hub.pareados() else SEM_ORLA if hub.online() else APP_FECHADO
-            return Resposta(f"{fala_antes} {falta}".strip())
-        ligou = await self._ligar_livre(ctx, "")
-        r = await hub.pedir(pedido)
-        fala = AINDA_FAZENDO if r is None else (r or ORLA_PAROU)
-        return Resposta(f"{fala_antes} {fala}".strip(), acoes=ligou.acoes if ligou else [])
+    async def fazer(self, ctx: Ctx, pedido: str) -> Resposta:
+        """Manda um pedido solto para o Orla e fala só o que ele respondeu.
+
+        19/12: antes ligava o modo livre (e o modo conversa da caixinha) por 3 minutos para um pedido só; agora o
+        modo livre continua como estava (o Orla liga o dele só durante o pedido e desliga ao terminar)."""
+        sem = falta()
+        if sem:
+            return Resposta(sem)
+        r = await computador.hub.pedir(pedido)
+        return Resposta(AINDA_FAZENDO if r is None else (r or ORLA_PAROU))
 
     async def responder(self, ctx: Ctx) -> Resposta | None:
         t = _limpo(ctx)
@@ -234,8 +237,8 @@ class Computador(Skill):
             if hub.sessao:
                 return Resposta(f"Sim, estou conectada no {hub.nome_online() or 'seu computador'}.")
             if hub.online():
-                return Resposta("O app está aberto, mas não estou conectada. É só pedir “conecta no meu computador”.")
-            return Resposta(NAO_CONECTADA if hub.pareados() else SEM_PAREAR)
+                return Resposta("Não, mas o Orla está aberto. É só pedir “conecta no meu computador”.")
+            return Resposta(falta() or NAO_CONECTADA)
         if _DESCONECTA.match(t):
             if not hub.sessao:
                 return Resposta(NAO_CONECTADA)
@@ -247,16 +250,15 @@ class Computador(Skill):
             if hub.sessao and hub.executores() and _MAC.match(t):
                 return await self.fazer(ctx, _sem_nome(ctx.text))
             return None
-        if not hub.pareados():
-            return Resposta(SEM_PAREAR)
         if not hub.online():
-            return Resposta(APP_FECHADO)
+            return Resposta(falta() or APP_FECHADO)
         ja = hub.sessao
         if not ja:
             await hub.definir_sessao(True, "voz")
         fala = JA_CONECTADA if ja else CONECTOU
         if junto == "pedido":
-            return await self.fazer(ctx, _original(resto, ctx.text), "" if ja else fala)
+            # a Kora não acrescenta nada: fala só o que o Orla respondeu ("Abri o YouTube.")
+            return await self.fazer(ctx, _original(resto, ctx.text))
         if junto == "livre":
             if hub.executores() or not re.search(r"(?:de|por) (?:3|tres) minutos", t):
                 return await self._ligar_livre(ctx, t, fala)
@@ -273,8 +275,8 @@ class Computador(Skill):
 
     def status(self):
         hub = computador.hub
-        if not hub.pareados():
-            return {"pronta": False, "texto": "nenhum Mac pareado: abra o Orla em Ajustes › Kora e digite o código aqui"}
+        if not hub.pareados() or (hub.sem_pareamento() and not hub.online()):
+            return {"pronta": False, "texto": "Orla sem pareamento: no Orla, Ajustes › Kora › Parear, e digite o código aqui"}
         if hub.livre:
             return {"pronta": True, "texto": f"modo livre ligado no {hub.nome_online()}"}
         if hub.sessao:

@@ -190,12 +190,12 @@ async def _usar_computador(args: dict[str, Any]) -> str:
     pedido = str(args.get("pedido") or "").strip()
     if not pedido:
         return "Faltou dizer o que fazer no computador."
-    hub = computador.hub
-    if not hub.executores():
-        return pc.APP_FECHADO
-    if not hub.livre:
-        await hub.definir_livre(True, "voz")
-    r = await hub.pedir(pedido)
+    sem = pc.falta()
+    if sem:
+        return sem
+    # 19/12: não liga o modo livre (ligava sem pôr a caixinha no modo conversa, e por até 1 min outras falas com
+    # "Kora" iam para o Orla). É um pedido solto: o Orla liga o modo livre dele só enquanto faz.
+    r = await computador.hub.pedir(pedido)
     return pc.AINDA_FAZENDO if r is None else (r or pc.ORLA_PAROU)
 
 

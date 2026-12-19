@@ -96,7 +96,7 @@ def test_pareamento_completo() -> None:
             ok = msg(ws)
             assert ok["t"] == "ok" and ok["aparelho"] == aparelho
             assert c.get("/api/computador").json()["online"] == 1
-            assert c.get("/api/health").json()["computador"] == {"pareados": 1, "online": 1, "sessao": False, "livre": False, "livre_fim": "", "avisos": []}
+            assert c.get("/api/health").json()["computador"] == {"pareados": 1, "online": 1, "sem_pareamento": 0, "situacao": "antigo", "sessao": False, "livre": False, "livre_fim": "", "avisos": []}
         assert c.get("/api/computador").json()["online"] == 0
 
 
@@ -207,12 +207,12 @@ def test_so_localhost() -> None:
 def test_voz_conecta_e_desconecta() -> None:
     limpar()
     r = rota("Kora, conecta no meu computador")
-    assert r.kind == "local" and r.reply.startswith("Ainda não tem computador pareado. Abra o Orla no Mac")
+    assert r.kind == "local" and r.reply == "Ainda não estou pareada com o Orla. Abra Ajustes › Kora no Orla e toque em Parear."
     with cliente() as c:
         with c.websocket_connect(WS) as ws:
             token, _ = parear(c, ws)
         r = rota("Kora, acessa meu computador")
-        assert "não está aberto" in r.reply and not hub.sessao
+        assert r.reply == "O Orla está fechado no Mac." and not hub.sessao
         with c.websocket_connect(WS) as ws:
             mandar(ws, t="oi", token=token, nome="MacBook do Augusto")
             assert msg(ws)["t"] == "ok"
@@ -309,7 +309,7 @@ def test_menu_skills_mostra_o_computador() -> None:
     with cliente() as c:
         lista = {s["id"]: s for s in c.get("/api/skills").json()["skills"]}
         assert "computador" in lista
-        assert "nenhum Mac pareado" in lista["computador"]["status"]["texto"]
+        assert "Orla sem pareamento" in lista["computador"]["status"]["texto"]
         with c.websocket_connect(WS) as ws:
             parear(c, ws, "Mac Mini")
             lista = {s["id"]: s for s in c.get("/api/skills").json()["skills"]}

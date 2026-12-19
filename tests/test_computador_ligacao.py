@@ -153,7 +153,8 @@ def test_conecta_e_fecha_o_whatsapp() -> None:
         ws = await orla(responde=lambda texto: "Fechei o WhatsApp.")
         r = await rota("Kora, conecta no meu computador e fecha o WhatsApp")
         assert ws.pedidos() == ["fecha o WhatsApp"], ws.pedidos()
-        assert r.reply == "Conectei no seu computador. Fechei o WhatsApp.", r.reply
+        assert r.reply == "Fechei o WhatsApp.", r.reply
+        assert not hub.livre and r.acoes == []   # só aquele pedido (antes ficava 3 min no modo livre)
     rodar(t())
 
 
@@ -254,6 +255,74 @@ def test_linha_de_espera_e_aviso_falado() -> None:
         evs = [json.loads(x) for x in c.post("/api/aviso/abc123/falar", json={"tts": "browser"}).text.splitlines() if x]
         assert not [e for e in evs if e["t"] == "sent"], evs        # já foi falado
         assert c.get("/api/health").json()["computador"]["avisos"] == []
+
+
+# ---------------------------------------------------------------- 19/12 (tarde): sem pareamento x fechado
+def test_orla_sem_pareamento_x_fechado() -> None:
+    """Print do Augusto: "Conecta no meu computador" → "O Orla não está aberto", com o Orla aberto (o token tinha
+    mudado para o segredos.dat). Agora o Orla sem token fica conectado sem pareamento e a Kora diz o que fazer."""
+    async def t():
+        limpar()
+        # nada pareado e nada aberto
+        assert hub.situacao() == "sem_par"
+        assert (await rota("Kora, conecta no meu computador")).reply == pc.SEM_PAREAR
+        # pareado e o Orla fechou
+        ws = await orla()
+        hub.conexoes.clear()
+        await hub._sessao_sem_apps()
+        assert hub.situacao() == "fechado"
+        assert (await rota("Kora, conecta no meu computador")).reply == "O Orla está fechado no Mac."
+        assert (await rota("Kora, ativa o modo livre")).reply == pc.APP_FECHADO and not hub.livre
+        # o Orla abriu sem token (pareamento velho): diz oi sem token, recebe token_invalido e continua aberto
+        ws2 = WsFalso()
+        con = computador.Conexao(ws=ws2)
+        ws2.con = con
+        hub.conexoes.append(con)
+        await hub._mensagem(con, "oi", {"token": "", "nome": "MacBook do Augusto", "pode": ["pedido", "livre"]})
+        assert ws2.recebidas == [{"t": "token_invalido"}]
+        assert hub.situacao() == "sem_par" and hub.resumo()["sem_pareamento"] == 1
+        r = await rota("conecta no Ola")      # transcrição de "Kora, conecta no Orla" na voz da Luciana
+        assert r.reply == pc.SEM_PAREAR, r.reply
+        r = await rota("Kora, conecta no Orla")
+        assert r.reply == "Ainda não estou pareada com o Orla. Abra Ajustes › Kora no Orla e toque em Parear.", r.reply
+        assert (await rota("Kora, ativa o modo livre")).reply == pc.SEM_PAREAR
+        assert (await router.COMPUTADOR_TOOL.handler({"pedido": "abre o Finder"})) == pc.SEM_PAREAR
+        # pareia de novo: o pareamento velho (mesmo Mac, offline) sai da lista e a ligação fica online
+        await hub._mensagem(con, "parear", {"nome": "MacBook do Augusto", "pode": ["pedido", "livre"]})
+        await hub.vincular(con.codigo)
+        assert hub.pareados() == 1 and hub.situacao() == "online" and not hub.sem_pareamento()
+        assert (await rota("Kora, conecta no Orla")).reply == pc.CONECTOU
+        del ws
+    rodar(t())
+
+
+def test_pedido_solto_nao_liga_modo_livre() -> None:
+    """"Conecta … e abre o YouTube" e a ferramenta usar_computador: só aquele pedido. O Orla recebe livre:false
+    (desliga o modo livre dele ao terminar); no modo livre, o pedido vai com livre:true."""
+    async def t():
+        limpar()
+        ws = await orla(responde=lambda texto: "Abri o YouTube.")
+        r = await rota("Kora, conecta no meu computador e abre o YouTube")
+        assert r.reply == "Abri o YouTube." and r.acoes == [] and hub.sessao and not hub.livre, r
+        assert ws.recebidas[-1]["t"] == "pedido" and ws.recebidas[-1]["livre"] is False
+        r = await router.COMPUTADOR_TOOL.handler({"pedido": "fecha o YouTube"})
+        assert r == "Abri o YouTube." and not hub.livre
+        assert not [m for m in ws.recebidas if m["t"] == "livre"]     # o servidor não ligou o modo livre do Orla
+        # outra fala com "Kora" depois não vai para o Orla
+        n = len(ws.pedidos())
+        r = await rota("Kora, liga um timer de 5 minutos")
+        assert r.reply == "Timer de 5 minutos." and len(ws.pedidos()) == n
+        # no modo livre: a caixinha entra no modo conversa e o pedido vai com livre:true
+        r = await rota("Kora, ativa o modo livre")
+        assert r.reply == pc.LIGOU_LIVRE and r.acoes == [{"tipo": "conversa", "ligar": True, "segundos": 180, "livre": True}]
+        await rota("abre o Google Meet e inicia uma reunião", conversa=True)
+        assert ws.recebidas[-1] == {"t": "pedido", "id": ws.recebidas[-1]["id"],
+                                    "texto": "abre o Google Meet e inicia uma reunião", "livre": True}
+        r = await rota("para", conversa=True)
+        assert r.reply == pc.SAIU_LIVRE and r.acoes == [{"tipo": "conversa", "ligar": False}] and not hub.livre
+        r = await rota("Kora, desconecta")
+        assert r.reply == pc.DESCONECTOU and not hub.sessao
+    rodar(t())
 
 
 if __name__ == "__main__":
