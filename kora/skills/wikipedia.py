@@ -65,7 +65,7 @@ def assunto(texto: str) -> str | None:
     return restaura(x, texto)
 
 
-def limpa(extrato: str, frases: int = 2, limite: int = 360) -> str:
+def limpa(extrato: str, frases: int = 2, limite: int = 240) -> str:   # 19/12: 360 era longo demais para ouvir
     """Tira parênteses (datas, pronúncia), colchetes e espaços; fica com as primeiras frases."""
     s = extrato.replace("\n", " ")
     for _ in range(3):

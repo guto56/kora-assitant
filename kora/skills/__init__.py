@@ -269,8 +269,12 @@ _VERBOS = (r"(?:liga|desliga|toca|coloca|poe|bota|abre|fecha|apaga|acende|para|p
            r"cria|adiciona|anota|me lembra|lembra|marca|agenda|manda|envia|pesquisa|procura|mostra|me diz|me fala|"
            r"minimiza|clica|digita|tira|inicia|comeca|ativa|desativa|conecta|desconecta|confere|define|programa|"
            r"cancela|remove|desmarca|pula|repete)")
+# 19/12: também antes de uma pergunta que uma skill responde ("que horas são e como tá o tempo" perdia a hora).
+_PERGUNTAS = (r"(?:que horas|que dia|como (?:ta|esta|vai estar|vai ficar) o (?:tempo|clima|ar)|vai chover|"
+              r"qual (?:e )?(?:a|o) (?:temperatura|previsao|cotacao)|quanto (?:e|ta|esta|custa|vale)|o que tem na lista)")
 _DIVIDE = re.compile(r"(?:\s*,\s*(?:e\s+)?(?:depois\s+)?|\s+e\s+depois\s+|\s+depois\s+|\s+e\s+tambem\s+|\s+e\s+)"
-                     r"(?=" + _VERBOS + r"\b)")
+                     r"(?=" + _VERBOS + r"\b|" + _PERGUNTAS + r"\b)")
+_VIRGULA = " qvirgulaq "
 MAX_PARTES = 3
 NAO_ENTENDI_PARTE = "A parte “{}” eu não entendi."
 
@@ -287,7 +291,9 @@ async def atender_partes(ctx: Ctx) -> Resposta | None:
     """Uma frase com duas ou três ações: cada parte passa pelas skills. A primeira sem dono devolve None (a frase
     vai inteira pelo caminho de sempre, nada foi feito); uma parte depois sem dono vira um aviso, já que as
     anteriores já rodaram."""
-    partes = dividir(ctx.t)
+    # norm() apaga a vírgula, que separa ações ("timer de 3 minutos, toca jazz e aumenta o volume")
+    t = norm(re.sub(r"\s*,\s*", _VIRGULA, ctx.text)).replace(_VIRGULA.strip(), ",").replace(" ,", ",")
+    partes = [p for p in (x.strip(" ,") for x in dividir(t)) if p]
     if len(partes) < 2:
         return None
     from . import computador
@@ -295,8 +301,9 @@ async def atender_partes(ctx: Ctx) -> Resposta | None:
         return None            # vai inteira para o Orla (modo livre, "conecta … e …", pedido do Mac): ele faz em passos
     falas: list[str] = []
     acoes: list[dict[str, Any]] = []
+    estado = dict(ctx.estado)
     for i, parte in enumerate(partes):
-        sub = Ctx(restaura(parte, ctx.text), ctx.history, ctx.estado)
+        sub = Ctx(restaura(parte, ctx.text), ctx.history, estado)
         r = await atender(sub)
         if r is None or r.rota == "web":
             if i == 0:
@@ -306,6 +313,13 @@ async def atender_partes(ctx: Ctx) -> Resposta | None:
         if r.fala:
             falas.append(r.fala)
         acoes.extend(r.acoes)
+        # a parte seguinte enxerga o que a anterior ligou ("toca rádio e desliga daqui 30 minutos")
+        for a in r.acoes:
+            if a.get("tipo") == "midia" and a.get("ordem") in ("radio", "som"):
+                estado["midia"] = {"tipo": a["ordem"], "nome": a.get("nome", ""), "som": a.get("som", ""), "ate": 0}
+            elif a.get("tipo") == "timer":
+                estado["timers"] = [*(estado.get("timers") or []), {k: a.get(k) for k in
+                                    ("id", "nome", "alarme", "fim", "repetir")}]
     log.info("pedido com %d partes", len(partes))
     return Resposta(" ".join(falas), acoes=acoes)
 

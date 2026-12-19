@@ -233,6 +233,13 @@ _PCT_QUANTO = re.compile(rf"^{_NUM} (?:e|representa|equivale a) quantos? {_PORCE
                          rf"^quantos? {_PORCENTO} (?:e|representa) {_NUM} de {_NUM}$")
 
 
+# 19/12: "qual o dobro de 37", "a metade de 90", "30% de desconto em 250" iam para a IA (lento, e às vezes ambíguo).
+_VEZES = {"dobro": (2, "o dobro"), "triplo": (3, "o triplo"), "quadruplo": (4, "o quádruplo"),
+          "metade": (0.5, "a metade"), "terco": (1 / 3, "um terço"), "quarto": (0.25, "um quarto")}
+_MULT = re.compile(rf"^(?:qual (?:e )?)?(?:o |a |um )?(dobro|triplo|quadruplo|metade|terco|quarto) (?:de|do|da) {_NUM}$")
+_PCT_DESC_EM = re.compile(rf"^(?:qual (?:e )?)?(?:o )?{_NUM} {_PORCENTO} de desconto (?:em|sobre|de|no|na) {_NUM}$")
+
+
 def conta(texto: str) -> str | None:
     """A resposta falada da conta, ou None se não for uma conta que dá pra fazer aqui."""
     s = _SUFIXO.sub("", prepara(texto))
@@ -241,6 +248,15 @@ def conta(texto: str) -> str | None:
     if not s or not re.search(r"\d", s):
         return None
     try:
+        m = _MULT.match(s)
+        if m:
+            k, nome = _VEZES[m.group(1)]
+            v = float(m.group(2))
+            return f"{nome[0].upper() + nome[1:]} de {numero(v)} é {numero(v * k)}."
+        m = _PCT_DESC_EM.match(s)
+        if m:
+            p, b = float(m.group(1)), float(m.group(2))
+            return f"{numero(b)} com {numero(p)} por cento de desconto fica {numero(b * (1 - p / 100))}."
         m = _PCT_DE.match(s)
         if m:
             p, b = float(m.group(1)), float(m.group(2))

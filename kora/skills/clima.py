@@ -14,6 +14,7 @@ import httpx
 
 from . import Ajuste, Ctx, Resposta, Skill
 from .. import rede
+from ..text import norm
 
 log = logging.getLogger("kora.clima")
 
@@ -48,6 +49,12 @@ _DIA = re.compile(r"\b(depois de amanha|amanha|hoje|agora)\b")
 _CIDADE = re.compile(r"\b(?:em|no|na|de|pra|para) ([a-z][a-z ]*?)(?: (?:hoje|amanha|depois de amanha|agora|a tarde|a noite|de manha))*$")
 _NAO_CIDADE = re.compile(r"^(hoje|amanha|depois|agora|semana|fim de semana|rua|hora|tarde|noite|manha|madrugada|"
                          r"tempo|chuva|calor|frio|sol|o tempo|a semana|essa semana|esta semana|ai|aqui|casa)\b")
+
+# 19/12: "e amanhã?", "e em São Paulo?" logo depois de uma resposta do clima: continua no clima (antes ia para a IA,
+# que inventava a previsão).
+_SEGUE = re.compile(r"^e (?:pra |para |no |na |em )?(?:hoje|amanha|depois de amanha|agora|a noite|a tarde|de noite)\b.*$|"
+                    r"^e (?:em|no|na|pra|para) [a-z][a-z ]*$")
+_FOI_CLIMA = re.compile(r"\b(graus|chance de chuva|maxima|minima)\b")
 
 _geo: dict[str, dict[str, Any] | None] = {}
 _prev: dict[tuple[float, float], tuple[float, dict[str, Any]]] = {}
@@ -176,12 +183,25 @@ class Clima(Skill):
                       ajuda="Usada quando você não fala a cidade.")]
 
     def reconhece(self, ctx: Ctx) -> bool:
-        return bool(_CLIMA.search(ctx.t)) and not _NAO.search(ctx.t)
+        return (bool(_CLIMA.search(ctx.t)) and not _NAO.search(ctx.t)) or self._seguida(ctx)
+
+    @staticmethod
+    def _seguida(ctx: Ctx) -> bool:
+        t = ctx.t.strip(" ?.!")
+        return bool(_SEGUE.match(t)) and bool(_FOI_CLIMA.search(norm(ctx.ultima_resposta())))
 
     async def responder(self, ctx: Ctx) -> Resposta | None:
         if not self.reconhece(ctx):
             return None
-        pedido = entende(ctx.t)
+        pedido = entende(ctx.t.strip(" ?.!"))
+        if self._seguida(ctx) and not _CLIMA.search(ctx.t):
+            antes = norm(ctx.ultima_resposta())
+            if "chance de chuva" in antes and "maxima" not in antes:
+                pedido["tipo"] = "chuva"   # "vai chover amanhã?" … "e depois de amanhã?"
+            if not pedido["cidade"]:
+                m = re.search(r"\bem ([a-z][a-z ]*?)(?= agora| a chance| faz| com| amanha| hoje|$)", antes)
+                if m and not _NAO_CIDADE.search(m.group(1)):
+                    pedido["cidade"] = m.group(1)
         nome = pedido["cidade"] or self.ajuste("cidade")
         try:
             lugar = await achar_cidade(nome)

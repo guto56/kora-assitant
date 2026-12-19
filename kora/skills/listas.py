@@ -26,6 +26,10 @@ _LIMPA = re.compile(r"^(?:(?:kora|por favor|ei) )*(?:limpa|limpe|limpar|apaga|ap
 _LE = re.compile(r"^(?:(?:kora|por favor|ei) )*(?:(?:o que|que que|oque|q) (?:tem|ha|esta|ta|eu tenho|tenho|falta) "
                  rf"(?:na|em) {_LISTA}|(?:le|leia|fala|diz|mostra|me fala|me diz|me le|ler) {_LISTA}|"
                  rf"(?:qual|como) (?:e|esta|ta) {_LISTA}|{_LISTA})$")
+# 19/12: "cria uma lista de presentes" ia para a IA ("não entendi"). A lista nasce com o primeiro item.
+_CRIA = re.compile(r"^(?:(?:kora|por favor|ei) )*(?:cria|crie|criar|faz|faca|fazer|monta|monte|abre|abra|comeca|comece|"
+                   r"inicia|inicie|quero|nova)(?: uma| a)?(?: nova)? lista(?: (?:de|do|da|dos|das|pro|pra|para o|para a) "
+                   r"([a-z0-9][a-z0-9 ]*))?$")
 _QUAIS = re.compile(r"\b(quais|que) listas\b")
 _TEM_LISTA = re.compile(r"\blistas?\b")
 _SEP = re.compile(r"\s+(?:e|mais|tambem)\s+|\s*,\s*")
@@ -79,7 +83,7 @@ class Listas(Skill):
 
     def reconhece(self, ctx: Ctx) -> bool:
         t = ctx.t
-        return bool(_TEM_LISTA.search(t) and (_POE.search(t) or _TIRA.search(t) or _LIMPA.search(t)
+        return bool(_TEM_LISTA.search(t) and (_CRIA.search(t) or _POE.search(t) or _TIRA.search(t) or _LIMPA.search(t)
                                               or _LE.search(t) or _QUAIS.search(t)))
 
     async def responder(self, ctx: Ctx) -> Resposta | None:
@@ -92,6 +96,13 @@ class Listas(Skill):
             if not nomes:
                 return Resposta("Você não tem nenhuma lista.")
             return Resposta("Você tem a lista de " + _juntar(nomes) + ".")
+        m = _CRIA.search(t)
+        if m:
+            nome = _nome(m.group(1))
+            if listas.get(nome):
+                return Resposta(f"Você já tem a lista de {nome}, com {len(listas[nome])} "
+                                f"{'item' if len(listas[nome]) == 1 else 'itens'}.")
+            return Resposta(f"Pronto. É só dizer o que colocar na lista de {nome}.")
         m = _LIMPA.search(t)
         if m:
             nome = _nome(_grupo(m))
